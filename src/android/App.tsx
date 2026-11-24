@@ -3,12 +3,13 @@ import { onBackButtonPress } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { api, message } from "../api";
+import { configureAutoSync, flushAutoSync } from "../autosync";
 import { ProjectOverlays, Projects } from "../Projects";
-import { Auth } from "../Auth";
 import { Settings } from "../Settings";
 import { AndroidNotes } from "./Notes";
 import { Today } from "../Today";
 import { Todos } from "../Todos";
+import { Toolbox } from "../Toolbox";
 import type { Project } from "../types";
 import { ErrorText } from "../widgets";
 import { More } from "./More";
@@ -25,13 +26,14 @@ import {
 import { ProjectsHome } from "./ProjectsHome";
 import "./android.css";
 
-const TAB_ORDER: Tab[] = ["todos", "notes", "today", "projects", "more"];
+const TAB_ORDER: Tab[] = ["todos", "notes", "today", "projects", "toolbox", "more"];
 
 const TAB_LABEL: Record<Tab, string> = {
   todos: "待办",
   notes: "笔记",
   today: "今天",
   projects: "项目",
+  toolbox: "工具集",
   more: "我的",
 };
 
@@ -61,6 +63,13 @@ const TAB_ICON: Record<Tab, ReactNode> = {
       <path d="M9 8.5V7a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1.5" />
     </svg>
   ),
+  toolbox: (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3.5" y="6.5" width="17" height="13.5" rx="2.2" />
+      <path d="M9 6.5V5a1.8 1.8 0 0 1 1.8-1.8h2.4A1.8 1.8 0 0 1 15 5v1.5" />
+      <path d="M3.5 12h17M10 12v1.8l1.6 1" />
+    </svg>
+  ),
   more: (
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <circle cx="12" cy="8.2" r="3.2" />
@@ -74,9 +83,11 @@ function sameFrame(a: Frame, b: Frame) {
   if (a.type === "tab" && b.type === "tab") return a.tab === b.tab;
   if (a.type === "project" && b.type === "project") return a.id === b.id;
   if (a.type === "sub" && b.type === "sub") return a.projectId === b.projectId && a.subId === b.subId;
+  if (a.type === "quotaHistory" && b.type === "quotaHistory") {
+    return a.projectId === b.projectId && a.subId === b.subId;
+  }
   if (a.type === "todo" && b.type === "todo") return a.id === b.id;
-  if (a.type === "settings" && b.type === "settings") return true;
-  return a.type === "auth" && b.type === "auth";
+  return a.type === "settings" && b.type === "settings";
 }
 
 export function AndroidApp() {
@@ -99,21 +110,24 @@ export function AndroidApp() {
   const projectCtx = (() => {
     for (let index = stack.length - 1; index >= 0; index -= 1) {
       const frame = stack[index];
-      if (frame.type === "sub") return { projectId: frame.projectId, subId: frame.subId };
+      if (frame.type === "quotaHistory" || frame.type === "sub") {
+        return { projectId: frame.projectId, subId: frame.subId };
+      }
       if (frame.type === "project") return { projectId: frame.id, subId: null as number | null };
     }
     return null;
   })();
   const projectId =
     top.type === "project" ? top.id
-      : top.type === "sub" ? top.projectId
+      : top.type === "sub" || top.type === "quotaHistory" ? top.projectId
         : top.type === "todo" ? projectCtx?.projectId ?? null
           : null;
   const openSubId =
-    top.type === "sub" ? top.subId
+    top.type === "sub" || top.type === "quotaHistory" ? top.subId
       : top.type === "todo" ? projectCtx?.subId ?? null
         : null;
   const openTodoId = top.type === "todo" ? top.id : null;
+  const quotaHistoryOpen = top.type === "quotaHistory";
   const todoFromProject = top.type === "todo" && projectCtx != null;
 
   function writeHistory(next: Frame[], mode: "push" | "replace") {
@@ -254,6 +268,8 @@ export function AndroidApp() {
     let unregister: (() => void) | undefined;
     void onBackButtonPress(() => {
       if (popStack(stackRef.current)) return;
+      // 退出前尽量把待同步的本地改动推送一次。
+      flushAutoSync();
       void invoke("plugin:app|exit").catch(() => {
         // Fallback: nothing nested and exit unavailable — stay put.
       });
@@ -280,11 +296,23 @@ export function AndroidApp() {
     void api.listProjects().then(setProjectRows).catch((reason) => setError(message(reason)));
   }, [revision]);
 
+  // 让写操作后的自动同步跟随登录状态（登录/退出后 revision 变化会重新拉取）。
+  useEffect(() => {
+    void api.syncStatus().then((status) => {
+      configureAutoSync(status.signedIn);
+    }).catch(() => configureAutoSync(false));
+  }, [revision]);
+
   useEffect(() => {
     let unlistenChanged: (() => void) | undefined;
     let unlistenOpen: (() => void) | undefined;
     const refresh = () => setRevision((value) => value + 1);
+    const flush = () => {
+      if (document.visibilityState === "hidden") flushAutoSync();
+    };
     window.addEventListener("desk-changed", refresh);
+    // 切到后台时把待同步数据推送一次（移动端没有可靠的 beforeunload）。
+    document.addEventListener("visibilitychange", flush);
     void listen("desk://changed", refresh).then((fn) => {
       unlistenChanged = fn;
     });
@@ -309,6 +337,7 @@ export function AndroidApp() {
     });
     return () => {
       window.removeEventListener("desk-changed", refresh);
+      document.removeEventListener("visibilitychange", flush);
       unlistenChanged?.();
       unlistenOpen?.();
     };
@@ -326,7 +355,10 @@ export function AndroidApp() {
       let next: Frame[];
       if (subprojectId != null) {
         next = onThisProject
-          ? [...current.filter((frame) => frame.type !== "sub"), { type: "sub", projectId: id, subId: subprojectId }]
+          ? [
+              ...current.filter((frame) => frame.type !== "sub" && frame.type !== "quotaHistory"),
+              { type: "sub", projectId: id, subId: subprojectId },
+            ]
           : [
               { type: "tab", tab: "projects" },
               { type: "project", id },
@@ -335,7 +367,7 @@ export function AndroidApp() {
       } else if (onProjectsRoot) {
         next = [...current, { type: "project", id }];
       } else if (onThisProject) {
-        next = current.filter((frame) => frame.type !== "sub");
+        next = current.filter((frame) => frame.type !== "sub" && frame.type !== "quotaHistory");
         if (next[next.length - 1]?.type !== "project") {
           next = [...next, { type: "project", id }];
         }
@@ -353,6 +385,10 @@ export function AndroidApp() {
   function openSub(projectIdValue: number, subId: number) {
     setProjectTick((value) => value + 1);
     pushFrame({ type: "sub", projectId: projectIdValue, subId });
+  }
+
+  function openQuotaHistory(projectIdValue: number, subId: number) {
+    pushFrame({ type: "quotaHistory", projectId: projectIdValue, subId });
   }
 
   function openTodo(id: number) {
@@ -405,7 +441,7 @@ export function AndroidApp() {
             onCreate={() => setCreateProject(true)}
           />
         )}
-        {(top.type === "project" || top.type === "sub" || todoFromProject) && projectId != null && (
+        {(top.type === "project" || top.type === "sub" || top.type === "quotaHistory" || todoFromProject) && projectId != null && (
           <Projects
             revision={revision}
             selectedId={projectId}
@@ -418,26 +454,24 @@ export function AndroidApp() {
             openTodoId={openTodoId}
             onRequestOpenTodo={openTodo}
             onRequestCloseTodo={goBack}
+            quotaHistoryOpen={quotaHistoryOpen}
+            onRequestOpenQuotaHistory={
+              openSubId != null
+                ? () => openQuotaHistory(projectId, openSubId)
+                : undefined
+            }
+            onRequestCloseQuotaHistory={goBack}
             chromeBack={false}
           />
         )}
+        {top.type === "tab" && top.tab === "toolbox" && <Toolbox />}
         {top.type === "tab" && top.tab === "more" && (
           <More
             revision={revision}
             onOpenSettings={() => pushFrame({ type: "settings" })}
-            onOpenAuth={() => pushFrame({ type: "auth" })}
           />
         )}
-        {top.type === "settings" && (
-          <Settings revision={revision} onRequestAuth={() => pushFrame({ type: "auth" })} />
-        )}
-        {top.type === "auth" && (
-          <Auth
-            revision={revision}
-            onDone={() => replaceStack([{ type: "tab", tab: "more" }])}
-            onOpenSettings={() => replaceStack([{ type: "tab", tab: "more" }, { type: "settings" }])}
-          />
-        )}
+        {top.type === "settings" && <Settings revision={revision} />}
 
         <ProjectOverlays
           createOpen={createProject}

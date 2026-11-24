@@ -32,6 +32,8 @@ public class SyncService {
       "work_logs",
       "idea_tags",
       "subproject_attachments",
+      "quota_configs",
+      "quota_days",
       "note_nodes"
   );
 
@@ -44,7 +46,7 @@ public class SyncService {
   }
 
   @Transactional
-  public SyncPushResponse push(Long userId, SyncPushRequest request) {
+  public synchronized SyncPushResponse push(Long userId, SyncPushRequest request) {
     List<SyncPushResult> results = new ArrayList<>();
     for (SyncChange change : request.changes()) {
       String collection = normalizeCollection(change.collection());
@@ -58,13 +60,11 @@ public class SyncService {
           .orElseGet(SyncRecord::new);
 
       Instant clientTime = change.updatedAt() == null ? Instant.now() : change.updatedAt();
-      // Conflict check uses last accepted *client* time (from payload). Record.updatedAt is the
-      // server receive time so pull cursors still see newly pushed rows with old local stamps.
       Instant previousClientTime = readClientUpdatedAt(record);
       if (record.getId() != null
           && previousClientTime != null
           && previousClientTime.isAfter(clientTime)) {
-        results.add(new SyncPushResult(collection, clientId, record.getUpdatedAt(), "rejected_stale"));
+        results.add(new SyncPushResult(collection, clientId, record.getUpdatedAt(), "rejected_stale", toChange(record)));
         continue;
       }
 
@@ -75,30 +75,29 @@ public class SyncService {
       record.setUpdatedAt(serverTime);
       if (change.deleted()) {
         record.setDeletedAt(serverTime);
-        // Keep client updatedAt in payload so later LWW compares use the delete stamp,
-        // not only the server receive time.
         var deletePayload = objectMapper.createObjectNode();
         deletePayload.put("updatedAt", clientTime.toString());
         record.setPayload(writePayload(deletePayload));
       } else {
         record.setDeletedAt(null);
-        record.setPayload(writePayload(change.payload()));
+        record.setPayload(writePayload(payloadWithClientStamp(change.payload(), clientTime)));
       }
       records.save(record);
-      results.add(new SyncPushResult(collection, clientId, serverTime, "accepted"));
+      results.add(new SyncPushResult(collection, clientId, serverTime, "accepted", null));
     }
     return new SyncPushResponse(results, Instant.now());
   }
 
   @Transactional(readOnly = true)
-  public SyncPullResponse pull(Long userId, Instant since) {
+  public synchronized SyncPullResponse pull(Long userId, Instant since) {
     Instant cursor = since == null ? Instant.EPOCH : since;
+    Instant snapshot = Instant.now();
     List<SyncChange> changes = records
-        .findByUserIdAndUpdatedAtGreaterThanOrderByUpdatedAtAsc(userId, cursor)
+        .findByUserIdAndUpdatedAtGreaterThanAndUpdatedAtLessThanEqualOrderByUpdatedAtAsc(userId, cursor, snapshot)
         .stream()
         .map(this::toChange)
         .toList();
-    return new SyncPullResponse(changes, Instant.now());
+    return new SyncPullResponse(changes, snapshot);
   }
 
   private SyncChange toChange(SyncRecord record) {
@@ -124,6 +123,14 @@ public class SyncService {
         deleted,
         payload
     );
+  }
+
+  private JsonNode payloadWithClientStamp(JsonNode payload, Instant clientTime) {
+    ObjectNode object = payload != null && payload.isObject()
+        ? ((ObjectNode) payload).deepCopy()
+        : objectMapper.createObjectNode();
+    object.put("updatedAt", clientTime.toString());
+    return object;
   }
 
   private String normalizeCollection(String raw) {

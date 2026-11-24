@@ -22,7 +22,7 @@ Spring Boot 同步服务，默认端口 **8081**（避开本机已有 8080 服�
 - `GET /api/v1/admin/records?userId=&collection=&q=&page=&size=`
 - `DELETE /api/v1/admin/records/{id}`
 
-`collection` 支持：`projects` `subprojects` `items` `today_slots` `today_completions` `daily_marks` `work_logs` `idea_tags`
+`collection` 支持：`projects` `subprojects` `items` `today_slots` `today_completions` `daily_marks` `work_logs` `idea_tags` `subproject_attachments` `quota_configs` `quota_days` `note_nodes`
 
 每条变更用客户端 `clientId`（建议 UUID）标识；冲突策略为后写覆盖（LWW），更旧的 push 会返回 `rejected_stale`。
 

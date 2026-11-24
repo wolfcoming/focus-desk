@@ -3,13 +3,9 @@ import { isAndroid } from "./android/platform";
 import { api, message } from "./api";
 import { AiBusy, ErrorText, showToast, when } from "./widgets";
 
-export function Settings({
-  revision,
-  onRequestAuth,
-}: {
-  revision: number;
-  onRequestAuth?: () => void;
-}) {
+type AuthMode = "login" | "register";
+
+export function Settings({ revision }: { revision: number }) {
   const [baseUrl, setBaseUrl] = useState("https://api.openai.com/v1");
   const [model, setModel] = useState("gpt-4o-mini");
   const [apiKey, setApiKey] = useState("");
@@ -30,6 +26,10 @@ export function Settings({
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
   const [showAdvancedAi, setShowAdvancedAi] = useState(false);
+  const [authMode, setAuthMode] = useState<AuthMode>("login");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authDisplayName, setAuthDisplayName] = useState("");
 
   useEffect(() => {
     void api.settings().then((settings) => {
@@ -45,8 +45,35 @@ export function Settings({
       setSyncDisplayName(status.displayName ?? "");
       setSyncSignedIn(status.signedIn);
       setSyncLastAt(status.lastSyncAt);
+      if (status.email) setAuthEmail(status.email);
+      if (status.displayName) setAuthDisplayName(status.displayName);
     }).catch((reason) => setError(message(reason)));
   }, [revision]);
+
+  async function submitAuth() {
+    if (syncBusy) return;
+    setSyncBusy(true);
+    setSyncNote(authMode === "login" ? "正在登录…" : "正在注册…");
+    setSyncError("");
+    try {
+      const status = authMode === "login"
+        ? await api.syncLogin(authEmail.trim(), authPassword)
+        : await api.syncRegister(authEmail.trim(), authPassword, authDisplayName.trim() || null);
+      setSyncSignedIn(status.signedIn);
+      setSyncEmail(status.email ?? authEmail.trim());
+      setSyncDisplayName(status.displayName ?? authDisplayName.trim());
+      setSyncLastAt(status.lastSyncAt);
+      setAuthPassword("");
+      setSyncNote(authMode === "login" ? "已登录。" : "已注册并登录。");
+      window.dispatchEvent(new Event("desk-changed"));
+      showToast(authMode === "login" ? "已登录" : "已注册并登录");
+    } catch (reason) {
+      setSyncNote("");
+      setSyncError(message(reason));
+    } finally {
+      setSyncBusy(false);
+    }
+  }
 
   async function testConnection() {
     if (testing) return;
@@ -210,15 +237,65 @@ export function Settings({
             </div>
           </div>
         ) : (
-          <div className="stack">
-            <p className="note">还没有登录云端账号。登录后可同步项目、待办和笔记。</p>
+          <div className="stack settings-auth-form">
+            <p className="note">登录后可同步项目、待办、进展和笔记。</p>
+            <div className="auth-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authMode === "login"}
+                className={authMode === "login" ? "active" : ""}
+                onClick={() => { setAuthMode("login"); setSyncError(""); setSyncNote(""); }}
+              >
+                登录
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authMode === "register"}
+                className={authMode === "register" ? "active" : ""}
+                onClick={() => { setAuthMode("register"); setSyncError(""); setSyncNote(""); }}
+              >
+                注册
+              </button>
+            </div>
+            {authMode === "register" && (
+              <label className="field">
+                用户名（可选）
+                <input
+                  value={authDisplayName}
+                  placeholder="不校验唯一，可随时修改"
+                  onChange={(event) => setAuthDisplayName(event.target.value)}
+                  autoComplete="nickname"
+                />
+              </label>
+            )}
+            <label className="field">
+              邮箱
+              <input
+                value={authEmail}
+                onChange={(event) => setAuthEmail(event.target.value)}
+                autoComplete="username"
+                inputMode="email"
+              />
+            </label>
+            <label className="field">
+              密码
+              <input
+                type="password"
+                value={authPassword}
+                placeholder="至少 8 位"
+                onChange={(event) => setAuthPassword(event.target.value)}
+                autoComplete={authMode === "login" ? "current-password" : "new-password"}
+              />
+            </label>
             <ErrorText text={syncError} />
             {syncNote && <p className="note">{syncNote}</p>}
-            {onRequestAuth && (
-              <div className="actions" style={{ justifyContent: "flex-start" }}>
-                <button type="button" className="primary" onClick={onRequestAuth}>去登录</button>
-              </div>
-            )}
+            <div className="actions" style={{ justifyContent: "flex-start" }}>
+              <button type="button" className="primary" disabled={syncBusy} onClick={() => void submitAuth()}>
+                {syncBusy ? "处理中…" : authMode === "login" ? "登录" : "注册并登录"}
+              </button>
+            </div>
           </div>
         )}
       </section>

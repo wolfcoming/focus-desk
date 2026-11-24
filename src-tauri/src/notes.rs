@@ -1,7 +1,7 @@
-use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::timeutil;
+use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -148,13 +148,19 @@ pub fn move_note(conn: &Connection, id: i64, parent_id: Option<i64>) -> Result<N
 
 pub fn delete_note(conn: &Connection, id: i64) -> Result<(), String> {
     let exists = conn
-        .query_row("SELECT 1 FROM note_nodes WHERE id = ?1", params![id], |_| Ok(()))
+        .query_row(
+            "SELECT 1 FROM note_nodes WHERE id = ?1",
+            params![id],
+            |_| Ok(()),
+        )
         .optional()
         .map_err(|err| err.to_string())?;
     if exists.is_none() {
         return Err("笔记不存在".into());
     }
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     let ids = collect_postorder(&tx, id)?;
     let deleted_at = timeutil::now_iso();
     for nid in &ids {
@@ -179,12 +185,13 @@ pub fn delete_note_rows(conn: &Connection, id: i64) -> Result<(), String> {
 
 fn set_flag(conn: &Connection, id: i64, field: &str, value: bool) -> Result<NoteNode, String> {
     let _ = get_note(conn, id)?;
+    let stamp = timeutil::now_iso();
     let sql = match field {
-        "starred" => "UPDATE note_nodes SET starred = ?2 WHERE id = ?1",
-        "pinned" => "UPDATE note_nodes SET pinned = ?2 WHERE id = ?1",
+        "starred" => "UPDATE note_nodes SET starred = ?2, updated_at = ?3 WHERE id = ?1",
+        "pinned" => "UPDATE note_nodes SET pinned = ?2, updated_at = ?3 WHERE id = ?1",
         _ => return Err("未知标记".into()),
     };
-    conn.execute(sql, params![id, if value { 1 } else { 0 }])
+    conn.execute(sql, params![id, if value { 1 } else { 0 }, stamp])
         .map_err(|err| err.to_string())?;
     get_note(conn, id)
 }

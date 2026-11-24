@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { api, message } from "./api";
 import type { NoteNode } from "./types";
-import { showToast } from "./widgets";
+import { ImageLightbox, imageSrcFromTarget, showToast } from "./widgets";
 
 type Draft = { id: number; title: string; body: string; dirty: boolean };
 type View = "all" | "recent" | "starred";
@@ -1141,6 +1141,7 @@ function NoteEditor({
   const [pop, setPop] = useState<"color" | "mark" | "link" | null>(null);
   const [linkText, setLinkText] = useState("");
   const [linkUrl, setLinkUrl] = useState("");
+  const [previewSrc, setPreviewSrc] = useState<string | null>(null);
   const popRef = useRef<HTMLElement | null>(null);
   function bindPop(node: HTMLElement | null) {
     popRef.current = node;
@@ -1490,6 +1491,13 @@ function NoteEditor({
     publish();
   }
 
+  function onEditorClick(event: MouseEvent<HTMLDivElement>) {
+    const src = imageSrcFromTarget(event.target);
+    if (!src) return;
+    event.preventDefault();
+    setPreviewSrc(src);
+  }
+
   const saveLabel = saveState === "saving" ? "保存中" : saveState === "dirty" ? "未保存" : saveState === "error" ? "保存失败" : "已保存";
 
   return (
@@ -1636,6 +1644,7 @@ function NoteEditor({
               onInput={publish}
               onKeyDown={onEditorKeyDown}
               onPointerDown={onEditorMouseDown}
+              onClick={onEditorClick}
               onPaste={(event) => {
                 const files = [...event.clipboardData.files];
                 if (files.some((file) => file.type.startsWith("image/") && file.size > MAX_IMAGE)) {
@@ -1652,6 +1661,7 @@ function NoteEditor({
         <span>{count} 字</span>
         <span>{formatStamp(updatedAt)}</span>
       </footer>
+      <ImageLightbox src={previewSrc} onClose={() => setPreviewSrc(null)} />
     </>
   );
 }

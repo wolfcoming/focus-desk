@@ -37,6 +37,18 @@ function formatDayGroupLabel(dayKey: string) {
   return `${month}月${day}日 · 周${WEEKDAY_SHORT[date.getDay()]}`;
 }
 
+/** Due-date urgency used by the desktop todo chips. */
+function dueUrgency(iso: string | null): "overdue" | "today" | "later" | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  const now = new Date();
+  const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+  if (date.getTime() < now.getTime()) return "overdue";
+  if (date.getTime() <= endOfToday.getTime()) return "today";
+  return "later";
+}
+
 function sortTodosInGroup(items: Item[]) {
   return [...items].sort((left, right) => {
     const leftAt = left.createdAt ?? "";
@@ -50,7 +62,6 @@ type TodoDateGroup = {
   id: string;
   title: string;
   items: Item[];
-  tone?: "done";
 };
 
 function groupTitleForCreatedDay(dayKey: string, today: string, yesterday: string) {
@@ -59,36 +70,35 @@ function groupTitleForCreatedDay(dayKey: string, today: string, yesterday: strin
   return formatDayGroupLabel(dayKey);
 }
 
-/** Group open todos by created day (newest first); completed stay in a trailing section. */
-function groupTodosByCreatedDate(todos: Item[]): TodoDateGroup[] {
+/** Group open todos by created day (newest first). */
+function groupOpenTodosByCreatedDate(todos: Item[]): TodoDateGroup[] {
   const today = shiftDayKey(0);
   const yesterday = shiftDayKey(-1);
   const byDay = new Map<string, Item[]>();
-  const done: Item[] = [];
 
   for (const item of todos) {
-    if (item.status === "done") {
-      done.push(item);
-      continue;
-    }
+    if (item.status !== "open") continue;
     const key = dayKeyFromIso(item.createdAt) ?? today;
     const bucket = byDay.get(key) ?? [];
     bucket.push(item);
     byDay.set(key, bucket);
   }
 
-  const groups: TodoDateGroup[] = [];
-  for (const key of [...byDay.keys()].sort((a, b) => b.localeCompare(a))) {
-    groups.push({
+  return [...byDay.keys()]
+    .sort((a, b) => b.localeCompare(a))
+    .map((key) => ({
       id: key,
       title: groupTitleForCreatedDay(key, today, yesterday),
       items: sortTodosInGroup(byDay.get(key) ?? []),
-    });
-  }
-  if (done.length) {
-    groups.push({ id: "done", title: "已完成", items: sortTodosInGroup(done), tone: "done" });
-  }
-  return groups;
+    }));
+}
+
+function TrashIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M4 7h16M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7M6.5 7l.8 12a1.5 1.5 0 0 0 1.5 1.4h6.4a1.5 1.5 0 0 0 1.5-1.4l.8-12M10 11v6M14 11v6" />
+    </svg>
+  );
 }
 
 const emptyDraft = (title = "", id: number | null = null): ItemDraft => ({
@@ -173,12 +183,34 @@ export function Todos({
   const [thinking, setThinking] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [showCompose, setShowCompose] = useState(false);
-  const [doneOpen, setDoneOpen] = useState(true);
+  const [openSectionOpen, setOpenSectionOpen] = useState(true);
+  const [doneOpen, setDoneOpen] = useState(false);
+  const [dayOpen, setDayOpen] = useState<Record<string, boolean>>({});
   const [swipeId, setSwipeId] = useState<number | null>(null);
   const [swipeX, setSwipeX] = useState(0);
   const swipeTouch = useRef<{ id: number; startX: number; startY: number; axis: "h" | "v" | null } | null>(null);
   const mobile = isAndroid();
-  const todoGroups = useMemo(() => groupTodosByCreatedDate(todos), [todos]);
+  const openDayGroups = useMemo(() => groupOpenTodosByCreatedDate(todos), [todos]);
+  const doneTodos = useMemo(
+    () => sortTodosInGroup(todos.filter((item) => item.status === "done")),
+    [todos],
+  );
+  const openCount = useMemo(
+    () => openDayGroups.reduce((sum, group) => sum + group.items.length, 0),
+    [openDayGroups],
+  );
+
+  function isDayGroupOpen(dayKey: string) {
+    if (Object.prototype.hasOwnProperty.call(dayOpen, dayKey)) return dayOpen[dayKey];
+    return dayKey === shiftDayKey(0) || dayKey === shiftDayKey(-1);
+  }
+
+  function toggleDayGroup(dayKey: string) {
+    setDayOpen((prev) => ({
+      ...prev,
+      [dayKey]: !isDayGroupOpen(dayKey),
+    }));
+  }
 
   async function load() {
     try {
@@ -723,8 +755,15 @@ export function Todos({
             </button>
             {(item.dueAt || item.followUpAt || affil) && (
               <span className="meta todo-meta">
-                {item.dueAt && <span>截止 {when(item.dueAt)}</span>}
-                {item.followUpAt && <span>提醒 {when(item.followUpAt)}</span>}
+                {item.dueAt && (() => {
+                  const urgency = dueUrgency(item.dueAt);
+                  return (
+                    <span className={urgency ? `todo-due is-${urgency}` : "todo-due"}>
+                      截止 {when(item.dueAt)}
+                    </span>
+                  );
+                })()}
+                {item.followUpAt && <span className="todo-remind">提醒 {when(item.followUpAt)}</span>}
                 {affil && item.projectId != null ? (
                   <button
                     type="button"
@@ -741,7 +780,7 @@ export function Todos({
           </div>
         </div>
         {!mobile && (
-          <div className="actions">
+          <div className="todo-row-actions">
             {loose && (
               <button type="button" className="quiet todo-link-btn" disabled={busyId != null} onClick={() => { setError(""); setLinkTarget(item); }}>
                 关联
@@ -749,13 +788,15 @@ export function Todos({
             )}
             <button
               type="button"
-              className="quiet todo-link-btn"
+              className="todo-drop-btn"
+              title="丢掉这条待办"
+              aria-label="丢掉这条待办"
               onClick={() => void run(async () => {
                 await api.dropItem(item.id);
                 window.dispatchEvent(new Event("desk-changed"));
               })}
             >
-              丢掉
+              <TrashIcon />
             </button>
           </div>
         )}
@@ -902,14 +943,33 @@ export function Todos({
     </form>
   );
 
+  const doneCount = doneTodos.length;
+  const totalCount = openCount + doneCount;
+  const completedPercent = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
+
   return (
-    <section className={mobile ? "todos-page-mobile" : undefined}>
-      <h1>待办</h1>
-      <p className="lead todos-lead">
-        {mobile ? "勾选即完成。点右下角加号添加。" : "轻量勾选清单：勾选即完成；未挂靠的可关联到项目，或整理成任务 / 阻塞项。"}
-      </p>
+    <section className={mobile ? "todos-page-mobile" : "todos-page-desktop"}>
+      <div className="todos-heading">
+        <div>
+          <h1>待办</h1>
+          <p className="lead todos-lead">
+            {mobile ? "勾选即完成。点右下角加号添加。" : "轻量勾选清单：勾选即完成；未挂靠的可关联到项目，或整理成任务 / 阻塞项。"}
+          </p>
+        </div>
+        {!mobile && totalCount > 0 && (
+          <div className="todos-progress" role="img" aria-label={`已完成 ${doneCount} 条，共 ${totalCount} 条`}>
+            <div className="todos-progress-ring" style={{ background: `conic-gradient(var(--accent) ${completedPercent}%, var(--line) 0)` }}>
+              <span>{completedPercent}%</span>
+            </div>
+            <div className="todos-progress-text">
+              <strong>{doneCount}<span>/{totalCount}</span></strong>
+              <span>已完成</span>
+            </div>
+          </div>
+        )}
+      </div>
       <ErrorText text={error} />
-      {!mobile && composeForm}
+      {!mobile && <div className="todos-compose-plate">{composeForm}</div>}
       {mobile && showCompose && (
         <div className="android-sheet-backdrop" role="presentation" onClick={closeCompose}>
           <div
@@ -978,37 +1038,72 @@ export function Todos({
         </div>
       )}
       {todos.length === 0 && <Empty text={mobile ? "还没有待办。点右下角加号写一条。" : "还没有待办。写一条，勾选就完事。"} />}
-      <div className="todo-date-groups">
-        {todoGroups.map((group) => {
-          const isDoneGroup = group.tone === "done";
-          const showItems = !isDoneGroup || doneOpen;
-          return (
-            <div className="todo-date-group" key={group.id}>
-              {isDoneGroup ? (
-                <button
-                  type="button"
-                  className="sub-group-toggle todo-date-toggle"
-                  aria-expanded={doneOpen}
-                  onClick={() => setDoneOpen((open) => !open)}
-                >
-                  <Chevron open={doneOpen} />
-                  <span>{group.title} · {group.items.length}</span>
-                </button>
-              ) : (
-                <div className="sub-group-label todo-date-label">
-                  {group.title}
-                  <span className="todo-date-count">{group.items.length}</span>
-                </div>
-              )}
-              {showItems && (
+      {todos.length > 0 && (
+        <div className="todo-status-groups">
+          <div className="todo-status-group">
+            <button
+              type="button"
+              className="sub-group-toggle todo-status-toggle"
+              aria-expanded={openSectionOpen}
+              onClick={() => setOpenSectionOpen((value) => !value)}
+            >
+              <Chevron open={openSectionOpen} />
+              <span>未完成</span>
+              <span className="todo-count-badge">{openCount}</span>
+            </button>
+            {openSectionOpen && (
+              <div className="todo-date-groups">
+                {openCount === 0 ? (
+                  <Empty text="没有未完成的待办。" />
+                ) : (
+                  openDayGroups.map((group) => {
+                    const open = isDayGroupOpen(group.id);
+                    return (
+                      <div className="todo-date-group" key={group.id}>
+                        <button
+                          type="button"
+                          className="sub-group-toggle todo-date-toggle"
+                          aria-expanded={open}
+                          onClick={() => toggleDayGroup(group.id)}
+                        >
+                          <Chevron open={open} />
+                          <span>{group.title}</span>
+                          <span className="todo-count-badge is-sub">{group.items.length}</span>
+                        </button>
+                        {open && (
+                          <div className="list">
+                            {group.items.map((item) => renderTodoRow(item))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+
+          {doneTodos.length > 0 && (
+            <div className="todo-status-group">
+              <button
+                type="button"
+                className="sub-group-toggle todo-status-toggle"
+                aria-expanded={doneOpen}
+                onClick={() => setDoneOpen((value) => !value)}
+              >
+                <Chevron open={doneOpen} />
+                <span>已完成</span>
+                <span className="todo-count-badge is-done">{doneTodos.length}</span>
+              </button>
+              {doneOpen && (
                 <div className="list">
-                  {group.items.map((item) => renderTodoRow(item))}
+                  {doneTodos.map((item) => renderTodoRow(item))}
                 </div>
               )}
             </div>
-          );
-        })}
-      </div>
+          )}
+        </div>
+      )}
 
       {mobile && !showCompose && (
         <button type="button" className="android-fab" aria-label="添加待办" onClick={openCompose}>

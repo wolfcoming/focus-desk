@@ -139,9 +139,9 @@ pub fn judge(input: JudgeInput) -> Judgment {
         InterruptClass::MustNow => judge_must_now(input.incoming_due, input.current),
         InterruptClass::Today => judge_today(input.current),
         InterruptClass::DailyGrace => judge_daily_grace(input.current),
-        InterruptClass::DailySoft
-        | InterruptClass::DailyGraceQuiet
-        | InterruptClass::Stall => unreachable!("handled above"),
+        InterruptClass::DailySoft | InterruptClass::DailyGraceQuiet | InterruptClass::Stall => {
+            unreachable!("handled above")
+        }
     }
 }
 
@@ -232,10 +232,17 @@ mod tests {
     use chrono::TimeZone;
 
     fn at(hour: u32, minute: u32) -> DateTime<Local> {
-        Local.with_ymd_and_hms(2026, 11, 1, hour, minute, 0).unwrap()
+        Local
+            .with_ymd_and_hms(2026, 11, 1, hour, minute, 0)
+            .unwrap()
     }
 
-    fn important(remaining: Option<i64>, must_now: bool, focus: bool, due: Option<DateTime<Local>>) -> CurrentWork {
+    fn important(
+        remaining: Option<i64>,
+        must_now: bool,
+        focus: bool,
+        due: Option<DateTime<Local>>,
+    ) -> CurrentWork {
         CurrentWork {
             important: true,
             must_now,

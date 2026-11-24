@@ -19,6 +19,10 @@ release
 src-tauri/target
 src-tauri/gen/schemas
 
+# Local build artifacts and workbuddy project data
+*.dmg
+.workbuddy-ai/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

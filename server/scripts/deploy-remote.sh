@@ -30,7 +30,7 @@ export PATH="\$JAVA_HOME/bin:\$PATH"
 cd "$REMOTE_DIR"
 tar -xzf /tmp/focus-desk-sync-src.tar.gz
 rm -f /tmp/focus-desk-sync-src.tar.gz
-mvn -q -DskipTests package
+mvn -q clean -DskipTests package
 systemctl restart focus-desk-sync
 sleep 4
 systemctl --no-pager --full status focus-desk-sync | sed -n '1,18p'

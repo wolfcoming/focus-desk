@@ -1,10 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Focus Desk main and reminder windows",
-  "windows": ["main", "reminder"],
+  "description": "Focus Desk main, reminder and countdown windows",
+  "windows": ["main", "reminder", "countdown"],
   "permissions": [
     "core:default",
-    "notification:default"
+    "notification:default",
+    "core:window:allow-start-dragging"
   ]
 }

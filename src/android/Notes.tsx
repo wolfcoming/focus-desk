@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { api, message } from "../api";
 import type { NoteNode } from "../types";
-import { ErrorText } from "../widgets";
+import { ErrorText, ImageLightbox, imageSrcFromTarget } from "../widgets";
 
 function plainText(html: string) {
   const root = document.createElement("div");
@@ -58,8 +58,17 @@ export function AndroidNotes({ revision }: { revision: number }) {
   const [picked, setPicked] = useState<number[]>([]);
   const [moving, setMoving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [previewSrc, setPreviewSrc] = useState<string | null>(null);
   const editorRef = useRef<HTMLDivElement>(null);
   const editBoot = useRef<number | null>(null);
+
+  function onNoteImageClick(event: ReactMouseEvent) {
+    const src = imageSrcFromTarget(event.target);
+    if (!src) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setPreviewSrc(src);
+  }
 
   useEffect(() => {
     setShell(document.querySelector(".android-app"));
@@ -454,12 +463,18 @@ export function AndroidNotes({ revision }: { revision: number }) {
                   role="textbox"
                   aria-label="正文"
                   suppressContentEditableWarning
+                  onClick={onNoteImageClick}
                 />
               </>
             ) : opened.body.trim() ? (
-              <div className="android-note-doc" dangerouslySetInnerHTML={{ __html: opened.body }} />
+              <div
+                className="android-note-doc"
+                dangerouslySetInnerHTML={{ __html: opened.body }}
+                onClick={onNoteImageClick}
+              />
             ) : null}
           </div>
+          <ImageLightbox src={previewSrc} onClose={() => setPreviewSrc(null)} />
           {confirmDelete ? (
             <div className="android-note-confirm-backdrop" onClick={() => { if (!saving) setConfirmDelete(false); }}>
               <div className="android-note-confirm" role="dialog" aria-modal="true" aria-label="删除笔记" onClick={(event) => event.stopPropagation()}>

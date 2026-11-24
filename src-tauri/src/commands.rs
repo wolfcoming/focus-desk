@@ -14,6 +14,7 @@ use crate::timeutil::parse_stored;
 
 pub struct AppData {
     pub db_path: PathBuf,
+    pub sync_gate: tauri::async_runtime::Mutex<()>,
 }
 
 #[derive(Serialize)]
@@ -66,7 +67,13 @@ pub fn present(app: &AppHandle, reminder: &ReminderView) {
             let _ = window.set_focus();
         }
     });
-    if let Err(err) = app.notification().builder().title(&reminder.title).body(&reminder.detail).show() {
+    if let Err(err) = app
+        .notification()
+        .builder()
+        .title(&reminder.title)
+        .body(&reminder.detail)
+        .show()
+    {
         eprintln!("notification: {err}");
     }
 }
@@ -128,13 +135,19 @@ pub fn set_project_status(
 }
 
 #[tauri::command]
-pub fn list_subprojects(state: State<'_, AppData>, project_id: Option<i64>) -> Result<Vec<db::Subproject>, String> {
+pub fn list_subprojects(
+    state: State<'_, AppData>,
+    project_id: Option<i64>,
+) -> Result<Vec<db::Subproject>, String> {
     let conn = connection(&state)?;
     db::list_subprojects(&conn, project_id)
 }
 
 #[tauri::command]
-pub fn create_subproject(state: State<'_, AppData>, input: NewSubproject) -> Result<db::Subproject, String> {
+pub fn create_subproject(
+    state: State<'_, AppData>,
+    input: NewSubproject,
+) -> Result<db::Subproject, String> {
     let conn = connection(&state)?;
     db::create_subproject(&conn, &input)
 }
@@ -329,7 +342,10 @@ pub fn reorder_subprojects(
 }
 
 #[tauri::command]
-pub fn list_work_logs(state: State<'_, AppData>, project_id: Option<i64>) -> Result<Vec<db::WorkLog>, String> {
+pub fn list_work_logs(
+    state: State<'_, AppData>,
+    project_id: Option<i64>,
+) -> Result<Vec<db::WorkLog>, String> {
     let conn = connection(&state)?;
     db::list_work_logs(&conn, project_id)
 }
@@ -361,7 +377,47 @@ pub fn delete_work_log(state: State<'_, AppData>, id: i64) -> Result<(), String>
 }
 
 #[tauri::command]
-pub fn list_idea_tags(state: State<'_, AppData>, subproject_id: i64) -> Result<Vec<db::IdeaTag>, String> {
+pub fn get_quota(state: State<'_, AppData>, subproject_id: i64) -> Result<db::QuotaView, String> {
+    let conn = connection(&state)?;
+    db::get_quota(&conn, subproject_id)
+}
+
+#[tauri::command]
+pub fn set_quota_config(
+    state: State<'_, AppData>,
+    subproject_id: i64,
+    target: i64,
+    unit: String,
+) -> Result<db::QuotaView, String> {
+    let conn = connection(&state)?;
+    db::set_quota_config(&conn, subproject_id, target, &unit)
+}
+
+#[tauri::command]
+pub fn set_quota_day_count(
+    state: State<'_, AppData>,
+    subproject_id: i64,
+    day: String,
+    count: i64,
+) -> Result<db::QuotaView, String> {
+    let conn = connection(&state)?;
+    db::set_quota_day_count(&conn, subproject_id, &day, count)
+}
+
+#[tauri::command]
+pub fn list_quota_days(
+    state: State<'_, AppData>,
+    subproject_id: i64,
+) -> Result<Vec<db::QuotaDay>, String> {
+    let conn = connection(&state)?;
+    db::list_quota_days(&conn, subproject_id)
+}
+
+#[tauri::command]
+pub fn list_idea_tags(
+    state: State<'_, AppData>,
+    subproject_id: i64,
+) -> Result<Vec<db::IdeaTag>, String> {
     let conn = connection(&state)?;
     db::list_idea_tags(&conn, subproject_id)
 }
@@ -454,7 +510,12 @@ pub fn save_item(state: State<'_, AppData>, draft: ItemDraft) -> Result<Item, St
 }
 
 #[tauri::command]
-pub fn set_todo_done(app: AppHandle, state: State<'_, AppData>, id: i64, done: bool) -> Result<Item, String> {
+pub fn set_todo_done(
+    app: AppHandle,
+    state: State<'_, AppData>,
+    id: i64,
+    done: bool,
+) -> Result<Item, String> {
     let conn = connection(&state)?;
     let item = db::set_todo_done(&conn, id, done)?;
     if db::load_reminder(&conn)?.is_none() {
@@ -577,7 +638,11 @@ fn apply_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn save_settings(app: AppHandle, state: State<'_, AppData>, input: SettingsInput) -> Result<SettingsView, String> {
+pub fn save_settings(
+    app: AppHandle,
+    state: State<'_, AppData>,
+    input: SettingsInput,
+) -> Result<SettingsView, String> {
     let conn = connection(&state)?;
     let base_url = if input.base_url.trim().is_empty() {
         "https://api.openai.com/v1".to_string()
@@ -598,7 +663,11 @@ pub fn save_settings(app: AppHandle, state: State<'_, AppData>, input: SettingsI
             ai::set_api_key(&key)?;
         }
     }
-    db::set_setting(&conn, "auto_remind", if input.auto_remind { "1" } else { "0" })?;
+    db::set_setting(
+        &conn,
+        "auto_remind",
+        if input.auto_remind { "1" } else { "0" },
+    )?;
     apply_autostart(&app, input.autostart)?;
     get_settings(app, state)
 }
@@ -609,16 +678,31 @@ pub fn active_reminder(state: State<'_, AppData>) -> Result<Option<ReminderView>
 }
 
 #[tauri::command]
-pub async fn preview_judgment(state: State<'_, AppData>, text: String) -> Result<JudgmentView, String> {
+pub async fn preview_judgment(
+    state: State<'_, AppData>,
+    text: String,
+) -> Result<JudgmentView, String> {
     let (view, _) = judge_reminder(&state, &text).await?;
     Ok(view)
 }
 
 #[tauri::command]
-pub async fn resolve_reminder(app: AppHandle, state: State<'_, AppData>, text: String, follow: bool) -> Result<JudgmentView, String> {
+pub async fn resolve_reminder(
+    app: AppHandle,
+    state: State<'_, AppData>,
+    text: String,
+    follow: bool,
+) -> Result<JudgmentView, String> {
     let (view, judgment) = judge_reminder(&state, &text).await?;
     let conn = connection(&state)?;
-    db::apply_resolution(&conn, &text, follow, view.matched_item_id, &view.match_source, &judgment)?;
+    db::apply_resolution(
+        &conn,
+        &text,
+        follow,
+        view.matched_item_id,
+        &view.match_source,
+        &judgment,
+    )?;
     let _ = app.emit("desk://changed", ());
     Ok(view)
 }
@@ -632,7 +716,10 @@ pub struct ReminderTargetView {
 }
 
 #[tauri::command]
-pub fn open_reminder_detail(app: AppHandle, state: State<'_, AppData>) -> Result<ReminderTargetView, String> {
+pub fn open_reminder_detail(
+    app: AppHandle,
+    state: State<'_, AppData>,
+) -> Result<ReminderTargetView, String> {
     let conn = connection(&state)?;
     let target = db::reminder_target(&conn)?;
     drop(conn);
@@ -673,7 +760,11 @@ pub fn acknowledge_reminder(app: AppHandle, state: State<'_, AppData>) -> Result
 }
 
 #[tauri::command]
-pub fn resolve_stall(app: AppHandle, state: State<'_, AppData>, action: String) -> Result<(), String> {
+pub fn resolve_stall(
+    app: AppHandle,
+    state: State<'_, AppData>,
+    action: String,
+) -> Result<(), String> {
     let conn = connection(&state)?;
     db::resolve_stall(&conn, &action)?;
     let _ = app.emit("desk://changed", ());
@@ -681,7 +772,10 @@ pub fn resolve_stall(app: AppHandle, state: State<'_, AppData>, action: String) 
 }
 
 #[tauri::command]
-pub fn check_reminders(app: AppHandle, state: State<'_, AppData>) -> Result<Option<ReminderView>, String> {
+pub fn check_reminders(
+    app: AppHandle,
+    state: State<'_, AppData>,
+) -> Result<Option<ReminderView>, String> {
     let outcome = schedule::scan(&state.db_path)?;
     let reminder = match &outcome {
         schedule::ScanOutcome::Fire(reminder) => Some(reminder.clone()),
@@ -757,7 +851,10 @@ pub fn load_demo(app: AppHandle, state: State<'_, AppData>) -> Result<(), String
     Ok(())
 }
 
-async fn judge_reminder(state: &State<'_, AppData>, text: &str) -> Result<(JudgmentView, judge::Judgment), String> {
+async fn judge_reminder(
+    state: &State<'_, AppData>,
+    text: &str,
+) -> Result<(JudgmentView, judge::Judgment), String> {
     let (items, config) = {
         let conn = connection(state)?;
         if db::load_reminder(&conn)?.is_none() {
@@ -810,7 +907,11 @@ async fn judge_reminder(state: &State<'_, AppData>, text: &str) -> Result<(Judgm
         verdict: judgment.verdict,
         reason: judgment.reason.clone(),
         snooze_min: judgment.snooze_min,
-        match_source: if attempted { "ai".into() } else { "rules".into() },
+        match_source: if attempted {
+            "ai".into()
+        } else {
+            "rules".into()
+        },
         thinking,
     };
     Ok((view, judgment))
@@ -823,7 +924,10 @@ pub fn get_sync_status(state: State<'_, AppData>) -> Result<crate::sync::SyncSta
 }
 
 #[tauri::command]
-pub fn set_sync_base_url(state: State<'_, AppData>, base_url: String) -> Result<crate::sync::SyncStatusView, String> {
+pub fn set_sync_base_url(
+    state: State<'_, AppData>,
+    base_url: String,
+) -> Result<crate::sync::SyncStatusView, String> {
     let conn = connection(&state)?;
     crate::sync::set_base_url(&conn, &base_url)?;
     crate::sync::status(&conn)
@@ -876,7 +980,11 @@ pub async fn sync_set_display_name(
 }
 
 #[tauri::command]
-pub async fn sync_now(app: AppHandle, state: State<'_, AppData>) -> Result<crate::sync::SyncResultView, String> {
+pub async fn sync_now(
+    app: AppHandle,
+    state: State<'_, AppData>,
+) -> Result<crate::sync::SyncResultView, String> {
+    let _guard = state.sync_gate.lock().await;
     let path = state.db_path.clone();
     let result = crate::sync::sync_now(&path).await?;
     let _ = app.emit("desk://changed", ());
@@ -956,4 +1064,3 @@ pub fn delete_note_node(state: State<'_, AppData>, id: i64) -> Result<(), String
     let conn = connection(&state)?;
     crate::notes::delete_note(&conn, id)
 }
-

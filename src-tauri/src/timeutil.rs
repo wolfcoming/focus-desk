@@ -31,9 +31,7 @@ pub fn parse_user_time(value: &str) -> Result<String, String> {
         return Ok(iso(dt));
     }
     if let Ok(date) = NaiveDate::parse_from_str(value, "%Y-%m-%d") {
-        let naive = date
-            .and_hms_opt(18, 0, 0)
-            .ok_or("时间无效")?;
+        let naive = date.and_hms_opt(18, 0, 0).ok_or("时间无效")?;
         return localize(naive);
     }
     let naive = NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M")
@@ -71,9 +69,7 @@ pub fn valid_hhmm(value: &str) -> bool {
 
 pub fn runs_on(repeat_days: &str, now: DateTime<Local>) -> bool {
     let iso_day = now.weekday().number_from_monday().to_string();
-    repeat_days
-        .split(',')
-        .any(|part| part.trim() == iso_day)
+    repeat_days.split(',').any(|part| part.trim() == iso_day)
 }
 
 pub fn add_minutes(base: DateTime<Local>, minutes: i64) -> DateTime<Local> {

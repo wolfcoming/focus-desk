@@ -4,6 +4,7 @@ import android.graphics.Color
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
+import android.webkit.WebView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
@@ -11,6 +12,19 @@ class MainActivity : TauriActivity() {
   // Disable Wry's WebView.goBack() handler. Android back is owned by
   // Tauri AppPlugin + JS onBackButtonPress (see src/android/App.tsx).
   override val handleBackNavigation: Boolean = false
+
+  private var countdownOverlay: CountdownOverlay? = null
+
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    countdownOverlay = CountdownOverlay(this).also { it.attach(webView) }
+  }
+
+  override fun onDestroy() {
+    countdownOverlay?.destroy()
+    countdownOverlay = null
+    super.onDestroy()
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)

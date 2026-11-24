@@ -1,4 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { notifyLocalChange } from "./autosync";
 import type {
   ClarifyResult,
   Item,
@@ -14,6 +15,8 @@ import type {
   TodayBoard,
   IdeaTag,
   NoteNode,
+  QuotaDay,
+  QuotaView,
   WorkLog,
 } from "./types";
 
@@ -31,6 +34,33 @@ export function message(error: unknown) {
     }
   }
   return "没有完成";
+}
+
+// 只有真正修改同步数据的命令才触发自动同步。
+// 读命令、账号/同步命令（尤其 sync_now）、本地设置与提醒状态都不触发，避免递归。
+const WRITE_COMMANDS = new Set([
+  "create_project", "update_project", "set_project_status", "delete_project",
+  "create_subproject", "set_subproject_progress", "set_subproject_due", "set_subproject_repeat",
+  "set_subproject_reminder", "set_subproject_quadrant", "rename_subproject", "update_subproject",
+  "set_subproject_modules", "set_subproject_notes", "set_subproject_retrospect",
+  "set_subproject_status", "delete_subproject", "reorder_subprojects",
+  "add_subproject_attachment", "delete_subproject_attachment",
+  "add_work_log", "update_work_log", "delete_work_log",
+  "set_quota_config", "set_quota_day_count",
+  "add_idea_tag", "update_idea_tag", "move_idea_tag", "delete_idea_tag",
+  "capture", "capture_inbox", "save_item", "complete_item", "set_todo_done",
+  "drop_item", "start_item", "set_today", "bump_follow_up",
+  "create_note_node", "save_note_node", "rename_note_node",
+  "set_note_starred", "set_note_pinned", "move_note_node", "delete_note_node",
+  "load_demo",
+]);
+
+function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const call = args === undefined ? tauriInvoke<T>(cmd) : tauriInvoke<T>(cmd, args);
+  return call.then((result) => {
+    if (WRITE_COMMANDS.has(cmd)) notifyLocalChange();
+    return result;
+  });
 }
 
 export const api = {
@@ -92,6 +122,12 @@ export const api = {
   updateWorkLog: (id: number, body: string) =>
     invoke<WorkLog>("update_work_log", { id, body }),
   deleteWorkLog: (id: number) => invoke<void>("delete_work_log", { id }),
+  getQuota: (subprojectId: number) => invoke<QuotaView>("get_quota", { subprojectId }),
+  setQuotaConfig: (subprojectId: number, target: number, unit: string) =>
+    invoke<QuotaView>("set_quota_config", { subprojectId, target, unit }),
+  setQuotaDayCount: (subprojectId: number, day: string, count: number) =>
+    invoke<QuotaView>("set_quota_day_count", { subprojectId, day, count }),
+  listQuotaDays: (subprojectId: number) => invoke<QuotaDay[]>("list_quota_days", { subprojectId }),
   listIdeaTags: (subprojectId: number) => invoke<IdeaTag[]>("list_idea_tags", { subprojectId }),
   addIdeaTag: (subprojectId: number, body: string, color: string, posX: number, posY: number) =>
     invoke<IdeaTag>("add_idea_tag", { subprojectId, body, color, posX, posY }),

@@ -92,7 +92,7 @@
 
 .android-tabbar {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(6, 1fr);
   gap: 0;
   min-height: calc(var(--android-tabbar) + var(--android-safe-bottom));
   padding: 6px 10px calc(8px + var(--android-safe-bottom));
@@ -961,9 +961,68 @@
   max-width: 100%;
 }
 
-.android-app .todo-date-groups {
-  gap: 18px;
+.android-app .quota-stars {
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.android-app .quota-star {
+  width: 40px;
+  height: 40px;
+}
+
+.android-app .quota-star-icon {
+  width: 26px;
+  height: 26px;
+}
+
+.android-app .quota-counter button {
+  width: 44px;
+  height: 44px;
+}
+
+.android-app .quota-recent-row {
+  min-height: 36px;
+  font-size: 14px;
+}
+
+.android-app .quota-more {
+  min-height: 40px;
+  padding: 8px 4px;
+}
+
+.android-app .quota-history-page {
+  padding-top: 8px;
+}
+
+.android-app .quota-history-page .project-header {
+  margin-bottom: 12px;
+}
+
+.android-app .quota-record-list {
+  gap: 10px;
+}
+
+.android-app .quota-record-row {
+  min-height: 56px;
+  padding: 14px 16px;
+}
+
+.android-app .todo-status-groups {
+  gap: 20px;
   margin-top: 8px;
+}
+
+.android-app .todo-status-toggle {
+  min-height: 40px;
+  padding: 8px 4px;
+  font-size: 14px;
+}
+
+.android-app .todo-date-groups {
+  gap: 14px;
+  margin-top: 4px;
+  padding-left: 2px;
 }
 
 .android-app .todo-date-label {
@@ -1605,7 +1664,8 @@
 .android-note-reader-body {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   padding-top: 8px;
 }
 .android-app .android-note-reader-title {
@@ -1618,6 +1678,8 @@
 }
 .android-note-doc {
   min-height: 40%;
+  max-width: 100%;
+  overflow-x: hidden;
   font-size: 17px;
   line-height: 1.7;
   color: var(--ink);
@@ -1628,6 +1690,20 @@
 .android-note-doc h2 { font-size: 22px; line-height: 1.35; margin: 0.85em 0 0.3em; }
 .android-note-doc h3 { font-size: 18px; line-height: 1.4; margin: 0.8em 0 0.25em; }
 .android-note-doc p { margin: 0.4em 0; }
+.android-note-doc img {
+  display: block;
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  border-radius: 8px;
+  cursor: zoom-in;
+}
+.android-app .image-lightbox-close {
+  min-width: 40px;
+  min-height: 40px;
+  border: 0;
+  box-shadow: none;
+}
 .android-note-edit-fab {
   position: absolute;
   right: calc(18px + var(--android-safe-right));
@@ -1800,4 +1876,22 @@
   height: 32px;
   min-width: 32px;
   min-height: 32px;
+}
+
+/* ——— Toolbox (Android) ——— */
+.android-app .toolbox {
+  padding: 8px 0 24px;
+  max-width: none;
+}
+.android-app .toolbox-head h1 {
+  font-size: 28px;
+}
+.android-app .toolbox-grid {
+  margin-top: 22px;
+  gap: 14px;
+}
+.android-app .toolbox-card {
+  width: 100%;
+  max-width: 340px;
+  min-height: 270px;
 }

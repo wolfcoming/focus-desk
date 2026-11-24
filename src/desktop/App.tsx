@@ -1,18 +1,19 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Auth } from "../Auth";
 import { api, message } from "../api";
+import { configureAutoSync, flushAutoSync } from "../autosync";
 import { Settings } from "../Settings";
 import { ProjectOverlays, Projects } from "../Projects";
 import { Notes } from "../Notes";
 import { Today } from "../Today";
 import { Todos } from "../Todos";
+import { Toolbox } from "../Toolbox";
 import type { Project } from "../types";
 import { ThemeToggle } from "../ThemeToggle";
 import { ErrorText, showToast } from "../widgets";
 import { fetchRailQuote, localQuoteOfDay, type Quote } from "../quotes";
 
-type Page = "today" | "todos" | "projects" | "notes" | "settings" | "auth";
+type Page = "today" | "todos" | "projects" | "notes" | "toolbox" | "settings";
 
 function SyncIcon() {
   return (
@@ -60,6 +61,7 @@ export function DesktopApp() {
     void api.syncStatus().then((status) => {
       setSignedIn(status.signedIn);
       setAccountName(status.signedIn ? (status.displayName?.trim() || "") : "");
+      configureAutoSync(status.signedIn);
     }).catch(() => {});
   }, [revision]);
 
@@ -88,6 +90,13 @@ export function DesktopApp() {
     void listen("desk://changed", refresh).then((fn) => {
       unlistenChanged = fn;
     });
+    let unlistenFlush: (() => void) | undefined;
+    void listen("desk://flush-sync", () => flushAutoSync()).then((fn) => {
+      unlistenFlush = fn;
+    });
+    // 浏览器/窗口刷新时的兜底：尽可能在离开前同步一次。
+    const onUnload = () => flushAutoSync();
+    window.addEventListener("beforeunload", onUnload);
     void listen<{ page: string; projectId: number | null; subprojectId: number | null }>("desk://open", (event) => {
       const target = event.payload;
       if (target.page === "todos") {
@@ -105,7 +114,9 @@ export function DesktopApp() {
     });
     return () => {
       window.removeEventListener("desk-changed", refresh);
+      window.removeEventListener("beforeunload", onUnload);
       unlistenChanged?.();
+      unlistenFlush?.();
       unlistenOpen?.();
     };
   }, []);
@@ -150,7 +161,7 @@ export function DesktopApp() {
               </button>
             </div>
           ) : (
-            <button type="button" className="account-name-btn" onClick={() => setPage("auth")}>
+            <button type="button" className="account-name-btn" onClick={() => setPage("settings")}>
               <strong>登录</strong>
               <span>同步项目、待办和笔记</span>
             </button>
@@ -162,6 +173,7 @@ export function DesktopApp() {
             {navButton("today", "今天")}
             {navButton("todos", "待办")}
             {navButton("notes", "笔记")}
+            {navButton("toolbox", "工具集")}
           </div>
 
           <div className="nav-divider" role="separator" aria-hidden />
@@ -229,16 +241,8 @@ export function DesktopApp() {
           onDeleted={(id) => { setProjectId((current) => current === id ? null : current); setDeleteProject(null); }}
         />
         {page === "notes" && <Notes />}
-        {page === "settings" && (
-          <Settings revision={revision} onRequestAuth={() => setPage("auth")} />
-        )}
-        {page === "auth" && (
-          <Auth
-            revision={revision}
-            onDone={() => setPage("settings")}
-            onOpenSettings={() => setPage("settings")}
-          />
-        )}
+        {page === "toolbox" && <Toolbox />}
+        {page === "settings" && <Settings revision={revision} />}
       </main>
     </div>
   );

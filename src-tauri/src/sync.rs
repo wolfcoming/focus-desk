@@ -1,6 +1,6 @@
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::db;
 
@@ -69,6 +69,8 @@ struct SyncPushResult {
     #[serde(rename = "clientId")]
     client_id: String,
     status: String,
+    #[serde(default)]
+    current: Option<SyncChangeIn>,
 }
 
 #[derive(Deserialize)]
@@ -78,7 +80,7 @@ struct SyncPullResponse {
     server_time: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct SyncChangeIn {
     collection: String,
     #[serde(rename = "clientId")]
@@ -208,7 +210,10 @@ pub fn logout(conn: &Connection) -> Result<SyncStatusView, String> {
     status(conn)
 }
 
-pub async fn set_display_name(conn_path: &std::path::Path, display_name: &str) -> Result<SyncStatusView, String> {
+pub async fn set_display_name(
+    conn_path: &std::path::Path,
+    display_name: &str,
+) -> Result<SyncStatusView, String> {
     let name = display_name.trim();
     if name.chars().count() > 80 {
         return Err("用户名最多 80 字".into());
@@ -233,7 +238,12 @@ pub async fn set_display_name(conn_path: &std::path::Path, display_name: &str) -
         if let Ok(profile) = response.json::<ProfileResponse>().await {
             let conn = db::open(conn_path)?;
             db::set_setting(&conn, "sync_email", &profile.email)?;
-            match profile.display_name.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+            match profile
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
                 Some(value) => db::set_setting(&conn, "sync_display_name", value)?,
                 None => db::set_setting(&conn, "sync_display_name", "")?,
             }
@@ -274,12 +284,27 @@ pub async fn sync_now(conn_path: &std::path::Path) -> Result<SyncResultView, Str
         if !push_response.status().is_success() {
             let status = push_response.status();
             let body = push_response.text().await.unwrap_or_default();
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN
+            {
+                save_token("")?;
+                return Err("同步登录已失效，请重新登录".into());
+            }
             return Err(extract_error(&body).unwrap_or_else(|| format!("推送失败（{status}）")));
         }
         push_response.json().await.map_err(|err| err.to_string())?
     };
-    let accepted = push_body.results.iter().filter(|item| item.status == "accepted").count();
+    let accepted = push_body
+        .results
+        .iter()
+        .filter(|item| item.status == "accepted")
+        .count();
     let rejected = push_body.results.len().saturating_sub(accepted);
+    let stale_changes: Vec<SyncChangeIn> = push_body
+        .results
+        .iter()
+        .filter_map(|item| item.current.clone())
+        .collect();
     {
         let conn = db::open(conn_path)?;
         db::set_setting(&conn, "sync_push_since", &opened_at)?;
@@ -288,7 +313,10 @@ pub async fn sync_now(conn_path: &std::path::Path) -> Result<SyncResultView, Str
     let mut pull_request = client
         .get(format!("{base}/api/v1/sync/changes"))
         .bearer_auth(&token);
-    if let Some(since) = pull_since.as_deref().filter(|value| !value.trim().is_empty()) {
+    if let Some(since) = pull_since
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
         pull_request = pull_request.query(&[("since", since)]);
     }
     let pull_response = pull_request
@@ -298,13 +326,19 @@ pub async fn sync_now(conn_path: &std::path::Path) -> Result<SyncResultView, Str
     if !pull_response.status().is_success() {
         let status = pull_response.status();
         let body = pull_response.text().await.unwrap_or_default();
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            save_token("")?;
+            return Err("同步登录已失效，请重新登录".into());
+        }
         return Err(extract_error(&body).unwrap_or_else(|| format!("拉取失败（{status}）")));
     }
     let pull_body: SyncPullResponse = pull_response.json().await.map_err(|err| err.to_string())?;
     let pulled = pull_body.changes.len();
     {
         let conn = db::open(conn_path)?;
-        apply_changes(&conn, &pull_body.changes)?;
+        let mut incoming = stale_changes;
+        incoming.extend(pull_body.changes.iter().cloned());
+        apply_changes(&conn, &incoming)?;
         // Clear tombstones only when the server accepted the delete (or a newer remote
         // already won during apply via blocked_by_tombstone). Keep rejected deletes for retry.
         for result in &push_body.results {
@@ -312,7 +346,9 @@ pub async fn sync_now(conn_path: &std::path::Path) -> Result<SyncResultView, Str
                 db::sync_clear_tombstone(&conn, &result.collection, &result.client_id)?;
             }
         }
-        db::set_setting(&conn, "sync_cursor", &pull_body.server_time)?;
+        let current_cursor = db::get_setting(&conn, "sync_cursor")?;
+        let cursor = next_cursor(current_cursor.as_deref(), &pull_body.server_time)?;
+        db::set_setting(&conn, "sync_cursor", &cursor)?;
         db::set_setting(&conn, "sync_last_at", &timeutil_now())?;
     }
 
@@ -335,7 +371,10 @@ fn extract_error(body: &str) -> Option<String> {
         .and_then(|value| value.get("error")?.as_str().map(str::to_string))
 }
 
-fn collect_push_changes(conn: &Connection, since: Option<&str>) -> Result<Vec<SyncChangeOut>, String> {
+fn collect_push_changes(
+    conn: &Connection,
+    since: Option<&str>,
+) -> Result<Vec<SyncChangeOut>, String> {
     let mut out = Vec::new();
 
     let mut projects = conn
@@ -354,7 +393,8 @@ fn collect_push_changes(conn: &Connection, since: Option<&str>) -> Result<Vec<Sy
         })
         .map_err(|err| err.to_string())?;
     for row in project_rows {
-        let (id, name, outcome, status, created_at, updated_at) = row.map_err(|err| err.to_string())?;
+        let (id, name, outcome, status, created_at, updated_at) =
+            row.map_err(|err| err.to_string())?;
         let client_id = db::sync_client_id(conn, "projects", id)?;
         out.push(SyncChangeOut {
             collection: "projects".into(),
@@ -610,8 +650,18 @@ fn collect_push_changes(conn: &Connection, since: Option<&str>) -> Result<Vec<Sy
         })
         .map_err(|err| err.to_string())?;
     for row in idea_rows {
-        let (id, subproject_id, body, color, sort_order, pos_x, pos_y, z_index, created_at, updated_at) =
-            row.map_err(|err| err.to_string())?;
+        let (
+            id,
+            subproject_id,
+            body,
+            color,
+            sort_order,
+            pos_x,
+            pos_y,
+            z_index,
+            created_at,
+            updated_at,
+        ) = row.map_err(|err| err.to_string())?;
         let client_id = db::sync_client_id(conn, "idea_tags", id)?;
         let subproject_client_id = db::sync_client_id(conn, "subprojects", subproject_id)?;
         out.push(SyncChangeOut {
@@ -652,7 +702,8 @@ fn collect_push_changes(conn: &Connection, since: Option<&str>) -> Result<Vec<Sy
         })
         .map_err(|err| err.to_string())?;
     for row in attachment_rows {
-        let (id, subproject_id, title, target, created_at, updated_at) = row.map_err(|err| err.to_string())?;
+        let (id, subproject_id, title, target, created_at, updated_at) =
+            row.map_err(|err| err.to_string())?;
         let client_id = db::sync_client_id(conn, "subproject_attachments", id)?;
         let subproject_client_id = db::sync_client_id(conn, "subprojects", subproject_id)?;
         out.push(SyncChangeOut {
@@ -665,6 +716,66 @@ fn collect_push_changes(conn: &Connection, since: Option<&str>) -> Result<Vec<Sy
                 "title": title,
                 "target": target,
                 "createdAt": created_at,
+                "updatedAt": updated_at,
+            }),
+        });
+    }
+
+    let mut quota_configs = conn
+        .prepare("SELECT subproject_id, target, unit, updated_at FROM quota_configs")
+        .map_err(|err| err.to_string())?;
+    for row in quota_configs
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(|err| err.to_string())?
+    {
+        let (subproject_id, target, unit, updated_at) = row.map_err(|err| err.to_string())?;
+        let subproject_client_id = db::sync_client_id(conn, "subprojects", subproject_id)?;
+        out.push(SyncChangeOut {
+            collection: "quota_configs".into(),
+            client_id: format!("quota_cfg:{subproject_client_id}"),
+            updated_at: updated_at.clone(),
+            deleted: false,
+            payload: json!({
+                "subprojectClientId": subproject_client_id,
+                "target": target,
+                "unit": unit,
+                "updatedAt": updated_at,
+            }),
+        });
+    }
+
+    let mut quota_days = conn
+        .prepare("SELECT subproject_id, day, count, updated_at FROM quota_days")
+        .map_err(|err| err.to_string())?;
+    for row in quota_days
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(|err| err.to_string())?
+    {
+        let (subproject_id, day, count, updated_at) = row.map_err(|err| err.to_string())?;
+        let subproject_client_id = db::sync_client_id(conn, "subprojects", subproject_id)?;
+        out.push(SyncChangeOut {
+            collection: "quota_days".into(),
+            client_id: format!("quota_day:{subproject_client_id}:{day}"),
+            updated_at: updated_at.clone(),
+            deleted: false,
+            payload: json!({
+                "subprojectClientId": subproject_client_id,
+                "day": day,
+                "count": count,
                 "updatedAt": updated_at,
             }),
         });
@@ -705,7 +816,9 @@ fn collect_push_changes(conn: &Connection, since: Option<&str>) -> Result<Vec<Sy
             .prepare("SELECT position, item_id FROM today_slots WHERE day = ?1 ORDER BY position")
             .map_err(|err| err.to_string())?;
         let rows = stmt
-            .query_map(params![day], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))
+            .query_map(params![day], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })
             .map_err(|err| err.to_string())?;
         let mut slots = Vec::new();
         for row in rows {
@@ -880,7 +993,7 @@ fn collection_rank(collection: &str) -> u8 {
         "projects" => 0,
         "subprojects" => 1,
         "items" => 2,
-        "work_logs" | "idea_tags" | "subproject_attachments" => 3,
+        "work_logs" | "idea_tags" | "subproject_attachments" | "quota_configs" | "quota_days" => 3,
         "today_slots" | "today_completions" | "daily_marks" => 4,
         "note_nodes" => 5,
         _ => 9,
@@ -893,36 +1006,125 @@ enum ApplyOutcome {
 }
 
 fn apply_changes(conn: &Connection, changes: &[SyncChangeIn]) -> Result<(), String> {
-    let mut pending: Vec<&SyncChangeIn> = changes.iter().collect();
+    // Phase 1: apply deletes first in their own transaction so parent tombstones
+    // are committed before children try to resolve their parents.
+    //
+    // Each delete is run in a **savepoint** so that if one fails (e.g. a stray
+    // FK constraint or missing column) the error is logged and we move on
+    // instead of rolling back every tombstone in the batch.  The tombstone
+    // itself is always recorded as a fallback so children can detect the
+    // parent deletion even if the row-specific cleanup failed.
+    let mut deletes: Vec<&SyncChangeIn> = changes.iter().filter(|change| change.deleted).collect();
+    deletes.sort_by_key(|change| collection_rank(&change.collection));
+    if !deletes.is_empty() {
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|err| err.to_string())?;
+        for (idx, change) in deletes.iter().enumerate() {
+            let change = *change;
+            // Use a savepoint so a single failure doesn't abort the whole phase.
+            let sp_name = format!("del_{}", idx);
+            let _ = tx.execute(&format!("SAVEPOINT {}", sp_name), []);
+            let result = (|| {
+                let res: Result<(), String> = match change.collection.as_str() {
+                    "projects" => apply_project(&tx, change),
+                    "subprojects" => apply_subproject(&tx, change).map(|_| ()),
+                    "items" => apply_item(&tx, change).map(|_| ()),
+                    "work_logs" => apply_work_log(&tx, change).map(|_| ()),
+                    "idea_tags" => apply_idea_tag(&tx, change).map(|_| ()),
+                    "subproject_attachments" => apply_subproject_attachment(&tx, change).map(|_| ()),
+                    "quota_configs" => apply_quota_config(&tx, change).map(|_| ()),
+                    "quota_days" => apply_quota_day(&tx, change).map(|_| ()),
+                    "today_slots" => apply_today_slots(&tx, change).map(|_| ()),
+                    "today_completions" => apply_today_completion(&tx, change).map(|_| ()),
+                    "daily_marks" => apply_daily_mark(&tx, change).map(|_| ()),
+                    "note_nodes" => apply_note_node(&tx, change).map(|_| ()),
+                    _ => Ok(()),
+                };
+                res
+            })();
+            match result {
+                Ok(()) => {
+                    let _ = tx.execute(&format!("RELEASE SAVEPOINT {}", sp_name), []);
+                }
+                Err(err) => {
+                    println!(
+                        "[sync] phase1 delete {}:{} failed: {} — recording tombstone anyway",
+                        change.collection, change.client_id, err
+                    );
+                    let _ = tx.execute(&format!("ROLLBACK TO SAVEPOINT {}", sp_name), []);
+                    // Fall back: at minimum record the tombstone so children
+                    // can detect the parent is gone.
+                    let _ = db::sync_unbind_client(&tx, &change.collection, &change.client_id);
+                    let _ = db::sync_record_tombstone(
+                        &tx,
+                        &change.collection,
+                        &change.client_id,
+                        &change.updated_at,
+                    );
+                    let _ = tx.execute(&format!("RELEASE SAVEPOINT {}", sp_name), []);
+                }
+            }
+        }
+        tx.commit().map_err(|err| err.to_string())?;
+    }
+
+    // Phase 2: apply live changes. Parent tombstones from phase 1 are already
+    // committed, so orphans can be cleaned up instead of blocking forever.
+    let mut pending: Vec<&SyncChangeIn> = changes.iter().filter(|change| !change.deleted).collect();
     pending.sort_by_key(|change| collection_rank(&change.collection));
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     // Parents may land after children when ordered only by updated_at; retry deferred rows.
     // Note folders can nest, so keep going while a pass still places another parent.
-    for _ in 0..64 {
+    for round in 0..64 {
         if pending.is_empty() {
             break;
         }
         let batch = std::mem::take(&mut pending);
         let before = batch.len();
-        for change in batch {
-            let outcome = match change.collection.as_str() {
+        for (idx, change) in batch.into_iter().enumerate() {
+            // Wrap each apply in a savepoint so a single error doesn't abort
+            // the whole transaction. If the apply fails for a non-deferral
+            // reason (e.g. a constraint error), we log it and skip the row
+            // rather than rolling back everything.
+            let sp_name = format!("sp_{}_{}", round, idx);
+            let _ = tx.execute(&format!("SAVEPOINT {}", sp_name), []);
+            let outcome: Result<ApplyOutcome, String> = match change.collection.as_str() {
                 "projects" => {
-                    apply_project(&tx, change)?;
-                    ApplyOutcome::Applied
+                    apply_project(&tx, change).map(|_| ApplyOutcome::Applied)
                 }
-                "subprojects" => apply_subproject(&tx, change)?,
-                "items" => apply_item(&tx, change)?,
-                "work_logs" => apply_work_log(&tx, change)?,
-                "idea_tags" => apply_idea_tag(&tx, change)?,
-                "subproject_attachments" => apply_subproject_attachment(&tx, change)?,
-                "today_slots" => apply_today_slots(&tx, change)?,
-                "today_completions" => apply_today_completion(&tx, change)?,
-                "daily_marks" => apply_daily_mark(&tx, change)?,
-                "note_nodes" => apply_note_node(&tx, change)?,
-                _ => ApplyOutcome::Applied,
+                "subprojects" => apply_subproject(&tx, change),
+                "items" => apply_item(&tx, change),
+                "work_logs" => apply_work_log(&tx, change),
+                "idea_tags" => apply_idea_tag(&tx, change),
+                "subproject_attachments" => apply_subproject_attachment(&tx, change),
+                "quota_configs" => apply_quota_config(&tx, change),
+                "quota_days" => apply_quota_day(&tx, change),
+                "today_slots" => apply_today_slots(&tx, change),
+                "today_completions" => apply_today_completion(&tx, change),
+                "daily_marks" => apply_daily_mark(&tx, change),
+                "note_nodes" => apply_note_node(&tx, change),
+                _ => Ok(ApplyOutcome::Applied),
             };
-            if matches!(outcome, ApplyOutcome::Deferred) {
-                pending.push(change);
+            match outcome {
+                Ok(o) => {
+                    let _ = tx.execute(&format!("RELEASE SAVEPOINT {}", sp_name), []);
+                    if matches!(o, ApplyOutcome::Deferred) {
+                        pending.push(change);
+                    }
+                }
+                Err(err) => {
+                    println!(
+                        "[sync] phase2 apply {}:{} failed: {} — skipping",
+                        change.collection, change.client_id, err
+                    );
+                    let _ = tx.execute(&format!("ROLLBACK TO SAVEPOINT {}", sp_name), []);
+                    let _ = tx.execute(&format!("RELEASE SAVEPOINT {}", sp_name), []);
+                    // Don't push back to pending — if it errored (not Deferred),
+                    // retrying won't help. Skip it.
+                }
             }
         }
         if pending.is_empty() || pending.len() == before {
@@ -930,12 +1132,81 @@ fn apply_changes(conn: &Connection, changes: &[SyncChangeIn]) -> Result<(), Stri
         }
         pending.sort_by_key(|change| collection_rank(&change.collection));
     }
+    if !pending.is_empty() {
+        // After all retries, remaining pending rows reference parents that are
+        // neither present nor tombstoned in this batch.  The server did not send
+        // those parents, so the children are true orphans.  Clean them up
+        // instead of aborting sync and leaving the device stuck forever.
+        for change in pending {
+            cleanup_orphan(&tx, change)?;
+        }
+    }
     tx.commit().map_err(|err| err.to_string())?;
     Ok(())
 }
 
+/// Drop a child whose parent is missing from the server response and record a
+/// tombstone so future syncs don't recreate it.
+fn cleanup_orphan(conn: &Connection, change: &SyncChangeIn) -> Result<(), String> {
+    println!(
+        "[sync] dropping orphan {}:{} (parent missing from server)",
+        change.collection, change.client_id
+    );
+    if let Some(local_id) = db::sync_live_local_id(conn, &change.collection, &change.client_id)? {
+        match change.collection.as_str() {
+            "projects" => {
+                db::delete_project_rows(conn, local_id)?;
+            }
+            "subprojects" => {
+                db::delete_subproject_rows(conn, local_id)?;
+            }
+            "items" => {
+                db::delete_item_rows(conn, local_id)?;
+            }
+            "work_logs" => {
+                conn.execute("DELETE FROM work_logs WHERE id = ?1", params![local_id])
+                    .map_err(|err| err.to_string())?;
+            }
+            "idea_tags" => {
+                conn.execute("DELETE FROM idea_tags WHERE id = ?1", params![local_id])
+                    .map_err(|err| err.to_string())?;
+            }
+            "subproject_attachments" => {
+                conn.execute(
+                    "DELETE FROM subproject_attachments WHERE id = ?1",
+                    params![local_id],
+                )
+                .map_err(|err| err.to_string())?;
+            }
+            "quota_configs" => {
+                let _ = conn.execute(
+                    "DELETE FROM quota_configs WHERE subproject_id = ?1",
+                    params![local_id],
+                );
+            }
+            "quota_days" => {
+                let _ = conn.execute(
+                    "DELETE FROM quota_days WHERE subproject_id = ?1",
+                    params![local_id],
+                );
+            }
+            "note_nodes" => {
+                crate::notes::delete_note_rows(conn, local_id)?;
+            }
+            _ => {}
+        }
+        db::sync_unbind_local(conn, &change.collection, local_id)?;
+    }
+    db::sync_unbind_client(conn, &change.collection, &change.client_id)?;
+    db::sync_record_tombstone(conn, &change.collection, &change.client_id, &change.updated_at)?;
+    Ok(())
+}
+
 fn text<'a>(payload: &'a Value, key: &str) -> &'a str {
-    payload.get(key).and_then(|value| value.as_str()).unwrap_or("")
+    payload
+        .get(key)
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
 }
 
 fn stamp_ge(left: &str, right: &str) -> bool {
@@ -958,11 +1229,30 @@ fn stamp_gt(left: &str, right: &str) -> bool {
     }
 }
 
+fn next_cursor(current: Option<&str>, candidate: &str) -> Result<String, String> {
+    chrono::DateTime::parse_from_rfc3339(candidate)
+        .map_err(|_| "同步服务返回了无效游标".to_string())?;
+    let Some(current) = current.filter(|value| !value.trim().is_empty()) else {
+        return Ok(candidate.to_string());
+    };
+    chrono::DateTime::parse_from_rfc3339(current)
+        .map_err(|_| "本地同步游标无效，请重新同步".to_string())?;
+    Ok(if stamp_ge(candidate, current) {
+        candidate.to_string()
+    } else {
+        current.to_string()
+    })
+}
+
 fn client_stamp(change: &SyncChangeIn) -> String {
     opt_text(&change.payload, "updatedAt").unwrap_or_else(|| change.updated_at.clone())
 }
 
-fn local_row_stamp(conn: &Connection, collection: &str, client_id: &str) -> Result<Option<String>, String> {
+fn local_row_stamp(
+    conn: &Connection,
+    collection: &str,
+    client_id: &str,
+) -> Result<Option<String>, String> {
     let Some(local_id) = db::sync_live_local_id(conn, collection, client_id)? else {
         return Ok(None);
     };
@@ -972,7 +1262,9 @@ fn local_row_stamp(conn: &Connection, collection: &str, client_id: &str) -> Resu
         "items" => "SELECT updated_at FROM items WHERE id = ?1",
         "work_logs" => "SELECT COALESCE(updated_at, created_at) FROM work_logs WHERE id = ?1",
         "idea_tags" => "SELECT COALESCE(updated_at, created_at) FROM idea_tags WHERE id = ?1",
-        "subproject_attachments" => "SELECT COALESCE(updated_at, created_at) FROM subproject_attachments WHERE id = ?1",
+        "subproject_attachments" => {
+            "SELECT COALESCE(updated_at, created_at) FROM subproject_attachments WHERE id = ?1"
+        }
         "note_nodes" => "SELECT updated_at FROM note_nodes WHERE id = ?1",
         _ => return Ok(None),
     };
@@ -981,11 +1273,92 @@ fn local_row_stamp(conn: &Connection, collection: &str, client_id: &str) -> Resu
         .map_err(|err| err.to_string())
 }
 
-fn local_wins(conn: &Connection, collection: &str, client_id: &str, incoming: &str) -> Result<bool, String> {
+fn local_wins(
+    conn: &Connection,
+    collection: &str,
+    client_id: &str,
+    incoming: &str,
+) -> Result<bool, String> {
     Ok(match local_row_stamp(conn, collection, client_id)? {
         Some(local) => stamp_gt(&local, incoming),
         None => false,
     })
+}
+
+enum ParentState {
+    Present(i64),
+    Deleted,
+    Missing,
+}
+
+/// Resolves a required parent reference. If the parent was tombstoned, the child
+/// row is cleaned up locally and `Deleted` is returned so the change can be
+/// considered handled. If the parent is simply missing, `Missing` is returned
+/// so the caller can defer the change.
+fn resolve_required_parent(
+    conn: &Connection,
+    parent_collection: &str,
+    parent_client_id: &str,
+    child_collection: &str,
+    child_client_id: &str,
+) -> Result<ParentState, String> {
+    if parent_client_id.is_empty() {
+        return Ok(ParentState::Missing);
+    }
+    match db::sync_live_local_id(conn, parent_collection, parent_client_id)? {
+        Some(id) => Ok(ParentState::Present(id)),
+        None => {
+            if db::sync_tombstone_at(conn, parent_collection, parent_client_id)?.is_some() {
+                if let Some(local_id) =
+                    db::sync_live_local_id(conn, child_collection, child_client_id)?
+                {
+                    match child_collection {
+                        "work_logs" => {
+                            conn.execute("DELETE FROM work_logs WHERE id = ?1", params![local_id])
+                                .map_err(|err| err.to_string())?;
+                            db::sync_unbind_local(conn, child_collection, local_id)?;
+                        }
+                        "idea_tags" => {
+                            conn.execute("DELETE FROM idea_tags WHERE id = ?1", params![local_id])
+                                .map_err(|err| err.to_string())?;
+                            db::sync_unbind_local(conn, child_collection, local_id)?;
+                        }
+                        "subproject_attachments" => {
+                            conn.execute(
+                                "DELETE FROM subproject_attachments WHERE id = ?1",
+                                params![local_id],
+                            )
+                            .map_err(|err| err.to_string())?;
+                            db::sync_unbind_local(conn, child_collection, local_id)?;
+                        }
+                        "quota_configs" => {
+                            let _ = conn.execute(
+                                "DELETE FROM quota_configs WHERE subproject_id = ?1",
+                                params![local_id],
+                            );
+                        }
+                        "quota_days" => {
+                            let _ = conn.execute(
+                                "DELETE FROM quota_days WHERE subproject_id = ?1",
+                                params![local_id],
+                            );
+                        }
+                        _ => {}
+                    }
+                } else {
+                    db::sync_unbind_client(conn, child_collection, child_client_id)?;
+                }
+                db::sync_clear_tombstone(conn, child_collection, child_client_id)?;
+                println!(
+                    "[sync] {} {} parent {} deleted -> dropping child",
+                    child_collection, child_client_id, parent_client_id
+                );
+                Ok(ParentState::Deleted)
+            } else {
+                Ok(ParentState::Missing)
+            }
+        }
+    }
 }
 
 /// Skip applying a remote row when a local delete tombstone is still newer.
@@ -1025,8 +1398,9 @@ fn apply_project(conn: &Connection, change: &SyncChangeIn) -> Result<(), String>
             db::delete_project_rows(conn, local_id)?;
         } else {
             db::sync_unbind_client(conn, "projects", &change.client_id)?;
+            db::sync_record_tombstone(conn, "projects", &change.client_id, &change.updated_at)?;
         }
-        db::sync_clear_tombstone(conn, "projects", &change.client_id)?;
+        // Keep the tombstone so subprojects/items can detect the parent is gone.
         return Ok(());
     }
     if blocked_by_tombstone(conn, change)? {
@@ -1035,8 +1409,10 @@ fn apply_project(conn: &Connection, change: &SyncChangeIn) -> Result<(), String>
     let name = text(&change.payload, "name");
     let outcome = text(&change.payload, "outcome");
     let status = text(&change.payload, "status");
-    let created_at = opt_text(&change.payload, "createdAt").unwrap_or_else(|| change.updated_at.clone());
-    let updated_at = opt_text(&change.payload, "updatedAt").unwrap_or_else(|| change.updated_at.clone());
+    let created_at =
+        opt_text(&change.payload, "createdAt").unwrap_or_else(|| change.updated_at.clone());
+    let updated_at =
+        opt_text(&change.payload, "updatedAt").unwrap_or_else(|| change.updated_at.clone());
     if let Some(local_id) = db::sync_live_local_id(conn, "projects", &change.client_id)? {
         conn.execute(
             "UPDATE projects SET name = ?2, outcome = ?3, status = ?4, updated_at = ?5 WHERE id = ?1",
@@ -1049,16 +1425,63 @@ fn apply_project(conn: &Connection, change: &SyncChangeIn) -> Result<(), String>
             params![name, outcome, status, created_at, updated_at],
         )
         .map_err(|err| err.to_string())?;
-        db::sync_bind(conn, "projects", conn.last_insert_rowid(), &change.client_id)?;
+        db::sync_bind(
+            conn,
+            "projects",
+            conn.last_insert_rowid(),
+            &change.client_id,
+        )?;
     }
     Ok(())
 }
 
 fn apply_subproject(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOutcome, String> {
-    if local_wins(conn, "subprojects", &change.client_id, &client_stamp(change))? {
+    if local_wins(
+        conn,
+        "subprojects",
+        &change.client_id,
+        &client_stamp(change),
+    )? {
         return Ok(ApplyOutcome::Applied);
     }
     if change.deleted {
+        if let Some(local_id) = db::sync_live_local_id(conn, "subprojects", &change.client_id)? {
+            db::delete_subproject_rows(conn, local_id)?;
+        } else {
+            db::sync_unbind_client(conn, "subprojects", &change.client_id)?;
+            db::sync_record_tombstone(conn, "subprojects", &change.client_id, &change.updated_at)?;
+        }
+        // Keep the tombstone so dependent rows can detect the parent is gone.
+        return Ok(ApplyOutcome::Applied);
+    }
+    if blocked_by_tombstone(conn, change)? {
+        return Ok(ApplyOutcome::Applied);
+    }
+    let project_client_id = text(&change.payload, "projectClientId");
+    let project_id = if project_client_id.is_empty() {
+        None
+    } else {
+        match db::sync_live_local_id(conn, "projects", project_client_id)? {
+            Some(id) => Some(id),
+            None => {
+                if db::sync_tombstone_at(conn, "projects", project_client_id)?.is_some() {
+                    // Project is gone; this subproject cannot exist without it.
+                    if let Some(local_id) =
+                        db::sync_live_local_id(conn, "subprojects", &change.client_id)?
+                    {
+                        db::delete_subproject_rows(conn, local_id)?;
+                    } else {
+                        db::sync_unbind_client(conn, "subprojects", &change.client_id)?;
+                    }
+                    db::sync_clear_tombstone(conn, "subprojects", &change.client_id)?;
+                    return Ok(ApplyOutcome::Applied);
+                }
+                return Ok(ApplyOutcome::Deferred);
+            }
+        }
+    };
+    if project_id.is_none() {
+        // Subprojects require a project. Drop the orphan.
         if let Some(local_id) = db::sync_live_local_id(conn, "subprojects", &change.client_id)? {
             db::delete_subproject_rows(conn, local_id)?;
         } else {
@@ -1067,23 +1490,27 @@ fn apply_subproject(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOut
         db::sync_clear_tombstone(conn, "subprojects", &change.client_id)?;
         return Ok(ApplyOutcome::Applied);
     }
-    if blocked_by_tombstone(conn, change)? {
-        return Ok(ApplyOutcome::Applied);
-    }
-    let project_client_id = text(&change.payload, "projectClientId");
-    let Some(project_id) = db::sync_live_local_id(conn, "projects", project_client_id)? else {
-        return Ok(ApplyOutcome::Deferred);
-    };
+    let project_id = project_id.unwrap();
     let name = text(&change.payload, "name");
     let description = text(&change.payload, "description");
     let status = text(&change.payload, "status");
     let kind = text(&change.payload, "kind");
     let progress = text(&change.payload, "progress");
-    let progress_percent = change.payload.get("progressPercent").and_then(|value| value.as_i64());
-    let sort_order = change.payload.get("sortOrder").and_then(|value| value.as_i64()).unwrap_or(0);
-    let last_touched_at = opt_text(&change.payload, "lastTouchedAt").unwrap_or_else(|| change.updated_at.clone());
-    let created_at = opt_text(&change.payload, "createdAt").unwrap_or_else(|| change.updated_at.clone());
-    let updated_at = opt_text(&change.payload, "updatedAt").unwrap_or_else(|| change.updated_at.clone());
+    let progress_percent = change
+        .payload
+        .get("progressPercent")
+        .and_then(|value| value.as_i64());
+    let sort_order = change
+        .payload
+        .get("sortOrder")
+        .and_then(|value| value.as_i64())
+        .unwrap_or(0);
+    let last_touched_at =
+        opt_text(&change.payload, "lastTouchedAt").unwrap_or_else(|| change.updated_at.clone());
+    let created_at =
+        opt_text(&change.payload, "createdAt").unwrap_or_else(|| change.updated_at.clone());
+    let updated_at =
+        opt_text(&change.payload, "updatedAt").unwrap_or_else(|| change.updated_at.clone());
     let target_date = opt_text(&change.payload, "targetDate");
     let modules = match change.payload.get("modules") {
         Some(serde_json::Value::String(text)) => Some(text.clone()),
@@ -1142,7 +1569,12 @@ fn apply_subproject(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOut
             ],
         )
         .map_err(|err| err.to_string())?;
-        db::sync_bind(conn, "subprojects", conn.last_insert_rowid(), &change.client_id)?;
+        db::sync_bind(
+            conn,
+            "subprojects",
+            conn.last_insert_rowid(),
+            &change.client_id,
+        )?;
     }
     Ok(ApplyOutcome::Applied)
 }
@@ -1176,7 +1608,11 @@ fn retain_work_item_parents(
         None => match local_project {
             Some(id) => {
                 let status: Option<String> = conn
-                    .query_row("SELECT status FROM projects WHERE id = ?1", params![id], |row| row.get(0))
+                    .query_row(
+                        "SELECT status FROM projects WHERE id = ?1",
+                        params![id],
+                        |row| row.get(0),
+                    )
                     .optional()
                     .map_err(|err| err.to_string())?;
                 match status.as_deref() {
@@ -1207,13 +1643,17 @@ fn apply_item(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOutcome, 
         } else {
             db::sync_unbind_client(conn, "items", &change.client_id)?;
         }
-        db::sync_clear_tombstone(conn, "items", &change.client_id)?;
+        db::sync_record_tombstone(conn, "items", &change.client_id, &change.updated_at)?;
         return Ok(ApplyOutcome::Applied);
     }
     if blocked_by_tombstone(conn, change)? {
         return Ok(ApplyOutcome::Applied);
     }
-    let project_id = match change.payload.get("projectClientId").and_then(|value| value.as_str()) {
+    let project_id = match change
+        .payload
+        .get("projectClientId")
+        .and_then(|value| value.as_str())
+    {
         Some(id) if !id.is_empty() => match db::sync_live_local_id(conn, "projects", id)? {
             Some(local) => Some(local),
             None if db::sync_tombstone_at(conn, "projects", id)?.is_some() => None,
@@ -1221,7 +1661,11 @@ fn apply_item(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOutcome, 
         },
         _ => None,
     };
-    let subproject_id = match change.payload.get("subprojectClientId").and_then(|value| value.as_str()) {
+    let subproject_id = match change
+        .payload
+        .get("subprojectClientId")
+        .and_then(|value| value.as_str())
+    {
         Some(id) if !id.is_empty() => match db::sync_live_local_id(conn, "subprojects", id)? {
             Some(local) => Some(local),
             None if db::sync_tombstone_at(conn, "subprojects", id)?.is_some() => None,
@@ -1231,7 +1675,8 @@ fn apply_item(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOutcome, 
     };
     let kind = text(&change.payload, "kind");
     let existing_id = db::sync_live_local_id(conn, "items", &change.client_id)?;
-    let (project_id, subproject_id) = retain_work_item_parents(conn, &kind, existing_id, project_id, subproject_id)?;
+    let (project_id, subproject_id) =
+        retain_work_item_parents(conn, &kind, existing_id, project_id, subproject_id)?;
     if project_id.is_none() && matches!(kind, "task" | "daily" | "waiting") {
         // The parent project is gone. Drop the leftover so it cannot sit in 今日三件 or reminders.
         if let Some(local_id) = existing_id {
@@ -1248,8 +1693,10 @@ fn apply_item(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOutcome, 
     let repeat_days = opt_text(&change.payload, "repeatDays");
     let waiting_on = opt_text(&change.payload, "waitingOn");
     let follow_up_at = opt_text(&change.payload, "followUpAt");
-    let created_at = opt_text(&change.payload, "createdAt").unwrap_or_else(|| change.updated_at.clone());
-    let updated_at = opt_text(&change.payload, "updatedAt").unwrap_or_else(|| change.updated_at.clone());
+    let created_at =
+        opt_text(&change.payload, "createdAt").unwrap_or_else(|| change.updated_at.clone());
+    let updated_at =
+        opt_text(&change.payload, "updatedAt").unwrap_or_else(|| change.updated_at.clone());
     let completed_at = if status == "done" {
         opt_text(&change.payload, "completedAt").or_else(|| Some(updated_at.clone()))
     } else {
@@ -1275,7 +1722,10 @@ fn apply_item(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOutcome, 
         (
             opt_text(&change.payload, "windowStart"),
             opt_text(&change.payload, "windowEnd"),
-            change.payload.get("graceMin").and_then(|value| value.as_i64()),
+            change
+                .payload
+                .get("graceMin")
+                .and_then(|value| value.as_i64()),
         )
     };
     if let Some(local_id) = existing_id {
@@ -1357,14 +1807,26 @@ fn apply_work_log(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOutco
         return Ok(ApplyOutcome::Applied);
     }
     let sub_client = text(&change.payload, "subprojectClientId");
-    let Some(subproject_id) = db::sync_live_local_id(conn, "subprojects", sub_client)? else {
-        return Ok(ApplyOutcome::Deferred);
+    let subproject_id = match resolve_required_parent(
+        conn,
+        "subprojects",
+        sub_client,
+        "work_logs",
+        &change.client_id,
+    )? {
+        ParentState::Present(id) => id,
+        ParentState::Deleted => return Ok(ApplyOutcome::Applied),
+        ParentState::Missing => return Ok(ApplyOutcome::Deferred),
     };
     let body = text(&change.payload, "body");
     let progress = text(&change.payload, "progress");
-    let progress_percent = change.payload.get("progressPercent").and_then(|value| value.as_i64());
+    let progress_percent = change
+        .payload
+        .get("progressPercent")
+        .and_then(|value| value.as_i64());
     let kind = text(&change.payload, "kind");
-    let created_at = opt_text(&change.payload, "createdAt").unwrap_or_else(|| change.updated_at.clone());
+    let created_at =
+        opt_text(&change.payload, "createdAt").unwrap_or_else(|| change.updated_at.clone());
     let updated_at = client_stamp(change);
     if let Some(local_id) = db::sync_live_local_id(conn, "work_logs", &change.client_id)? {
         conn.execute(
@@ -1379,7 +1841,12 @@ fn apply_work_log(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOutco
             params![subproject_id, body, progress, progress_percent, kind, created_at, updated_at],
         )
         .map_err(|err| err.to_string())?;
-        db::sync_bind(conn, "work_logs", conn.last_insert_rowid(), &change.client_id)?;
+        db::sync_bind(
+            conn,
+            "work_logs",
+            conn.last_insert_rowid(),
+            &change.client_id,
+        )?;
     }
     Ok(ApplyOutcome::Applied)
 }
@@ -1403,16 +1870,41 @@ fn apply_idea_tag(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOutco
         return Ok(ApplyOutcome::Applied);
     }
     let sub_client = text(&change.payload, "subprojectClientId");
-    let Some(subproject_id) = db::sync_live_local_id(conn, "subprojects", sub_client)? else {
-        return Ok(ApplyOutcome::Deferred);
+    let subproject_id = match resolve_required_parent(
+        conn,
+        "subprojects",
+        sub_client,
+        "idea_tags",
+        &change.client_id,
+    )? {
+        ParentState::Present(id) => id,
+        ParentState::Deleted => return Ok(ApplyOutcome::Applied),
+        ParentState::Missing => return Ok(ApplyOutcome::Deferred),
     };
     let body = text(&change.payload, "body");
     let color = text(&change.payload, "color");
-    let sort_order = change.payload.get("sortOrder").and_then(|value| value.as_i64()).unwrap_or(0);
-    let pos_x = change.payload.get("posX").and_then(|value| value.as_f64()).unwrap_or(20.0);
-    let pos_y = change.payload.get("posY").and_then(|value| value.as_f64()).unwrap_or(20.0);
-    let z_index = change.payload.get("zIndex").and_then(|value| value.as_i64()).unwrap_or(0);
-    let created_at = opt_text(&change.payload, "createdAt").unwrap_or_else(|| change.updated_at.clone());
+    let sort_order = change
+        .payload
+        .get("sortOrder")
+        .and_then(|value| value.as_i64())
+        .unwrap_or(0);
+    let pos_x = change
+        .payload
+        .get("posX")
+        .and_then(|value| value.as_f64())
+        .unwrap_or(20.0);
+    let pos_y = change
+        .payload
+        .get("posY")
+        .and_then(|value| value.as_f64())
+        .unwrap_or(20.0);
+    let z_index = change
+        .payload
+        .get("zIndex")
+        .and_then(|value| value.as_i64())
+        .unwrap_or(0);
+    let created_at =
+        opt_text(&change.payload, "createdAt").unwrap_or_else(|| change.updated_at.clone());
     let updated_at = client_stamp(change);
     if let Some(local_id) = db::sync_live_local_id(conn, "idea_tags", &change.client_id)? {
         conn.execute(
@@ -1427,19 +1919,37 @@ fn apply_idea_tag(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOutco
             params![subproject_id, body, color, sort_order, pos_x, pos_y, z_index, created_at, updated_at],
         )
         .map_err(|err| err.to_string())?;
-        db::sync_bind(conn, "idea_tags", conn.last_insert_rowid(), &change.client_id)?;
+        db::sync_bind(
+            conn,
+            "idea_tags",
+            conn.last_insert_rowid(),
+            &change.client_id,
+        )?;
     }
     Ok(ApplyOutcome::Applied)
 }
 
-fn apply_subproject_attachment(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOutcome, String> {
-    if local_wins(conn, "subproject_attachments", &change.client_id, &client_stamp(change))? {
+fn apply_subproject_attachment(
+    conn: &Connection,
+    change: &SyncChangeIn,
+) -> Result<ApplyOutcome, String> {
+    if local_wins(
+        conn,
+        "subproject_attachments",
+        &change.client_id,
+        &client_stamp(change),
+    )? {
         return Ok(ApplyOutcome::Applied);
     }
     if change.deleted {
-        if let Some(local_id) = db::sync_live_local_id(conn, "subproject_attachments", &change.client_id)? {
-            conn.execute("DELETE FROM subproject_attachments WHERE id = ?1", params![local_id])
-                .map_err(|err| err.to_string())?;
+        if let Some(local_id) =
+            db::sync_live_local_id(conn, "subproject_attachments", &change.client_id)?
+        {
+            conn.execute(
+                "DELETE FROM subproject_attachments WHERE id = ?1",
+                params![local_id],
+            )
+            .map_err(|err| err.to_string())?;
             db::sync_unbind_local(conn, "subproject_attachments", local_id)?;
         } else {
             db::sync_unbind_client(conn, "subproject_attachments", &change.client_id)?;
@@ -1451,14 +1961,25 @@ fn apply_subproject_attachment(conn: &Connection, change: &SyncChangeIn) -> Resu
         return Ok(ApplyOutcome::Applied);
     }
     let sub_client = text(&change.payload, "subprojectClientId");
-    let Some(subproject_id) = db::sync_live_local_id(conn, "subprojects", sub_client)? else {
-        return Ok(ApplyOutcome::Deferred);
+    let subproject_id = match resolve_required_parent(
+        conn,
+        "subprojects",
+        sub_client,
+        "subproject_attachments",
+        &change.client_id,
+    )? {
+        ParentState::Present(id) => id,
+        ParentState::Deleted => return Ok(ApplyOutcome::Applied),
+        ParentState::Missing => return Ok(ApplyOutcome::Deferred),
     };
     let title = text(&change.payload, "title");
     let target = text(&change.payload, "target");
-    let created_at = opt_text(&change.payload, "createdAt").unwrap_or_else(|| change.updated_at.clone());
+    let created_at =
+        opt_text(&change.payload, "createdAt").unwrap_or_else(|| change.updated_at.clone());
     let updated_at = client_stamp(change);
-    if let Some(local_id) = db::sync_live_local_id(conn, "subproject_attachments", &change.client_id)? {
+    if let Some(local_id) =
+        db::sync_live_local_id(conn, "subproject_attachments", &change.client_id)?
+    {
         conn.execute(
             "UPDATE subproject_attachments SET subproject_id = ?2, title = ?3, target = ?4, created_at = ?5, updated_at = ?6 WHERE id = ?1",
             params![local_id, subproject_id, title, target, created_at, updated_at],
@@ -1471,7 +1992,12 @@ fn apply_subproject_attachment(conn: &Connection, change: &SyncChangeIn) -> Resu
             params![subproject_id, title, target, created_at, updated_at],
         )
         .map_err(|err| err.to_string())?;
-        db::sync_bind(conn, "subproject_attachments", conn.last_insert_rowid(), &change.client_id)?;
+        db::sync_bind(
+            conn,
+            "subproject_attachments",
+            conn.last_insert_rowid(),
+            &change.client_id,
+        )?;
     }
     Ok(ApplyOutcome::Applied)
 }
@@ -1501,14 +2027,20 @@ fn apply_today_slots(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOu
     let mut resolved: Vec<(i64, i64)> = Vec::new();
     if let Some(Value::Array(slots)) = change.payload.get("slots") {
         for slot in slots {
-            let item_client = slot.get("itemClientId").and_then(|v| v.as_str()).unwrap_or("");
+            let item_client = slot
+                .get("itemClientId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             if item_client.is_empty() {
                 continue;
             }
             let Some(item_id) = db::sync_live_local_id(conn, "items", item_client)? else {
                 return Ok(ApplyOutcome::Deferred);
             };
-            let position = slot.get("position").and_then(|v| v.as_i64()).unwrap_or((resolved.len() as i64) + 1);
+            let position = slot
+                .get("position")
+                .and_then(|v| v.as_i64())
+                .unwrap_or((resolved.len() as i64) + 1);
             resolved.push((position, item_id));
         }
     }
@@ -1526,7 +2058,10 @@ fn apply_today_slots(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOu
     Ok(ApplyOutcome::Applied)
 }
 
-fn apply_today_completion(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOutcome, String> {
+fn apply_today_completion(
+    conn: &Connection,
+    change: &SyncChangeIn,
+) -> Result<ApplyOutcome, String> {
     if change.deleted {
         let day = text(&change.payload, "day");
         let item_client = text(&change.payload, "itemClientId");
@@ -1547,7 +2082,8 @@ fn apply_today_completion(conn: &Connection, change: &SyncChangeIn) -> Result<Ap
     let Some(item_id) = db::sync_live_local_id(conn, "items", item_client)? else {
         return Ok(ApplyOutcome::Deferred);
     };
-    let completed_at = opt_text(&change.payload, "completedAt").unwrap_or_else(|| change.updated_at.clone());
+    let completed_at =
+        opt_text(&change.payload, "completedAt").unwrap_or_else(|| change.updated_at.clone());
     let existing_at: Option<String> = conn
         .query_row(
             "SELECT completed_at FROM today_completions WHERE day = ?1 AND item_id = ?2",
@@ -1567,6 +2103,157 @@ fn apply_today_completion(conn: &Connection, change: &SyncChangeIn) -> Result<Ap
         params![day, item_id, completed_at],
     )
     .map_err(|err| err.to_string())?;
+    Ok(ApplyOutcome::Applied)
+}
+
+fn quota_cfg_sub_client(change: &SyncChangeIn) -> String {
+    let from_payload = text(&change.payload, "subprojectClientId");
+    if !from_payload.is_empty() {
+        return from_payload.to_string();
+    }
+    change
+        .client_id
+        .strip_prefix("quota_cfg:")
+        .unwrap_or("")
+        .to_string()
+}
+
+fn quota_day_parts(change: &SyncChangeIn) -> (String, String) {
+    let mut sub_client = text(&change.payload, "subprojectClientId").to_string();
+    let mut day = text(&change.payload, "day").to_string();
+    if sub_client.is_empty() || day.is_empty() {
+        if let Some(rest) = change.client_id.strip_prefix("quota_day:") {
+            if let Some((sub, day_key)) = rest.rsplit_once(':') {
+                if sub_client.is_empty() {
+                    sub_client = sub.to_string();
+                }
+                if day.is_empty() {
+                    day = day_key.to_string();
+                }
+            }
+        }
+    }
+    (sub_client, day)
+}
+
+fn apply_quota_config(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOutcome, String> {
+    if change.deleted {
+        let sub_client = quota_cfg_sub_client(change);
+        if let Some(sub_id) = db::sync_live_local_id(conn, "subprojects", &sub_client)? {
+            let _ = conn.execute(
+                "DELETE FROM quota_configs WHERE subproject_id = ?1",
+                params![sub_id],
+            );
+        }
+        db::sync_clear_tombstone(conn, "quota_configs", &change.client_id)?;
+        return Ok(ApplyOutcome::Applied);
+    }
+    if blocked_by_tombstone(conn, change)? {
+        return Ok(ApplyOutcome::Applied);
+    }
+    let sub_client = quota_cfg_sub_client(change);
+    let sub_id = match resolve_required_parent(
+        conn,
+        "subprojects",
+        &sub_client,
+        "quota_configs",
+        &change.client_id,
+    )? {
+        ParentState::Present(id) => id,
+        ParentState::Deleted => return Ok(ApplyOutcome::Applied),
+        ParentState::Missing => return Ok(ApplyOutcome::Deferred),
+    };
+    let incoming = client_stamp(change);
+    let existing_at: Option<String> = conn
+        .query_row(
+            "SELECT updated_at FROM quota_configs WHERE subproject_id = ?1",
+            params![sub_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| err.to_string())?;
+    if let Some(local) = existing_at.filter(|value| !value.trim().is_empty()) {
+        if stamp_gt(&local, &incoming) {
+            return Ok(ApplyOutcome::Applied);
+        }
+    }
+    let target = change
+        .payload
+        .get("target")
+        .and_then(|value| value.as_i64())
+        .unwrap_or(8)
+        .clamp(1, 99);
+    let unit = text(&change.payload, "unit");
+    conn.execute(
+        "INSERT INTO quota_configs (subproject_id, target, unit, updated_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(subproject_id) DO UPDATE SET target = excluded.target, unit = excluded.unit, updated_at = excluded.updated_at",
+        params![sub_id, target, unit, incoming],
+    )
+    .map_err(|err| err.to_string())?;
+    Ok(ApplyOutcome::Applied)
+}
+
+fn apply_quota_day(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOutcome, String> {
+    if change.deleted {
+        let (sub_client, day) = quota_day_parts(change);
+        if let Some(sub_id) = db::sync_live_local_id(conn, "subprojects", &sub_client)? {
+            let _ = conn.execute(
+                "DELETE FROM quota_days WHERE subproject_id = ?1 AND day = ?2",
+                params![sub_id, day],
+            );
+        }
+        db::sync_clear_tombstone(conn, "quota_days", &change.client_id)?;
+        return Ok(ApplyOutcome::Applied);
+    }
+    if blocked_by_tombstone(conn, change)? {
+        return Ok(ApplyOutcome::Applied);
+    }
+    let (sub_client, day) = quota_day_parts(change);
+    let sub_id = match resolve_required_parent(
+        conn,
+        "subprojects",
+        &sub_client,
+        "quota_days",
+        &change.client_id,
+    )? {
+        ParentState::Present(id) => id,
+        ParentState::Deleted => return Ok(ApplyOutcome::Applied),
+        ParentState::Missing => return Ok(ApplyOutcome::Deferred),
+    };
+    let incoming = client_stamp(change);
+    let existing_at: Option<String> = conn
+        .query_row(
+            "SELECT updated_at FROM quota_days WHERE subproject_id = ?1 AND day = ?2",
+            params![sub_id, day],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| err.to_string())?;
+    if let Some(local) = existing_at.filter(|value| !value.trim().is_empty()) {
+        if stamp_gt(&local, &incoming) {
+            return Ok(ApplyOutcome::Applied);
+        }
+    }
+    let count = change
+        .payload
+        .get("count")
+        .and_then(|value| value.as_i64())
+        .unwrap_or(0)
+        .clamp(0, 999);
+    if count == 0 {
+        conn.execute(
+            "DELETE FROM quota_days WHERE subproject_id = ?1 AND day = ?2",
+            params![sub_id, day],
+        )
+        .map_err(|err| err.to_string())?;
+    } else {
+        conn.execute(
+            "INSERT INTO quota_days (subproject_id, day, count, updated_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(subproject_id, day) DO UPDATE SET count = excluded.count, updated_at = excluded.updated_at",
+            params![sub_id, day, count, incoming],
+        )
+        .map_err(|err| err.to_string())?;
+    }
     Ok(ApplyOutcome::Applied)
 }
 
@@ -1627,8 +2314,9 @@ fn apply_note_node(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOutc
             crate::notes::delete_note_rows(conn, local_id)?;
         } else {
             db::sync_unbind_client(conn, "note_nodes", &change.client_id)?;
+            db::sync_record_tombstone(conn, "note_nodes", &change.client_id, &change.updated_at)?;
         }
-        db::sync_clear_tombstone(conn, "note_nodes", &change.client_id)?;
+        // Keep the tombstone so child notes can detect the parent folder is gone.
         return Ok(ApplyOutcome::Applied);
     }
     if blocked_by_tombstone(conn, change)? {
@@ -1640,23 +2328,52 @@ fn apply_note_node(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOutc
     }
     let parent_id = match opt_text(&change.payload, "parentClientId") {
         None => None,
-        Some(parent_client_id) => match db::sync_live_local_id(conn, "note_nodes", &parent_client_id)? {
-            Some(id) => Some(id),
-            None => return Ok(ApplyOutcome::Deferred),
-        },
+        Some(parent_client_id) => {
+            match db::sync_live_local_id(conn, "note_nodes", &parent_client_id)? {
+                Some(id) => Some(id),
+                None => {
+                    // Parent was deleted or is missing from this device. Reparent to root
+                    // instead of blocking sync forever.
+                    let reason = if db::sync_tombstone_at(conn, "note_nodes", &parent_client_id)?
+                        .is_some()
+                    {
+                        "parent deleted"
+                    } else {
+                        "parent missing"
+                    };
+                    println!(
+                        "[sync] note_node {} {} -> reparenting to root",
+                        change.client_id, reason
+                    );
+                    None
+                }
+            }
+        }
     };
     let title = text(&change.payload, "title");
-    let body = if kind == "folder" { "" } else { text(&change.payload, "body") };
+    let body = if kind == "folder" {
+        ""
+    } else {
+        text(&change.payload, "body")
+    };
     let starred = bool_num(&change.payload, "starred");
     let pinned = bool_num(&change.payload, "pinned");
-    let sort_order = change.payload.get("sortOrder").and_then(|value| value.as_i64()).unwrap_or(0);
-    let created_at = opt_text(&change.payload, "createdAt").unwrap_or_else(|| change.updated_at.clone());
-    let updated_at = opt_text(&change.payload, "updatedAt").unwrap_or_else(|| change.updated_at.clone());
+    let sort_order = change
+        .payload
+        .get("sortOrder")
+        .and_then(|value| value.as_i64())
+        .unwrap_or(0);
+    let created_at =
+        opt_text(&change.payload, "createdAt").unwrap_or_else(|| change.updated_at.clone());
+    let updated_at =
+        opt_text(&change.payload, "updatedAt").unwrap_or_else(|| change.updated_at.clone());
     if let Some(local_id) = db::sync_live_local_id(conn, "note_nodes", &change.client_id)? {
         conn.execute(
             "UPDATE note_nodes SET parent_id = ?2, kind = ?3, title = ?4, body = ?5, starred = ?6,
              pinned = ?7, sort_order = ?8, updated_at = ?9 WHERE id = ?1",
-            params![local_id, parent_id, kind, title, body, starred, pinned, sort_order, updated_at],
+            params![
+                local_id, parent_id, kind, title, body, starred, pinned, sort_order, updated_at
+            ],
         )
         .map_err(|err| err.to_string())?;
     } else {
@@ -1664,10 +2381,17 @@ fn apply_note_node(conn: &Connection, change: &SyncChangeIn) -> Result<ApplyOutc
             "INSERT INTO note_nodes
                (parent_id, kind, title, body, starred, pinned, sort_order, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![parent_id, kind, title, body, starred, pinned, sort_order, created_at, updated_at],
+            params![
+                parent_id, kind, title, body, starred, pinned, sort_order, created_at, updated_at
+            ],
         )
         .map_err(|err| err.to_string())?;
-        db::sync_bind(conn, "note_nodes", conn.last_insert_rowid(), &change.client_id)?;
+        db::sync_bind(
+            conn,
+            "note_nodes",
+            conn.last_insert_rowid(),
+            &change.client_id,
+        )?;
     }
     Ok(ApplyOutcome::Applied)
 }
@@ -1677,7 +2401,8 @@ mod tests {
     use super::*;
 
     fn fresh() -> Connection {
-        let path = std::env::temp_dir().join(format!("focus-note-sync-{}.sqlite", uuid::Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("focus-note-sync-{}.sqlite", uuid::Uuid::new_v4()));
         let _ = std::fs::remove_file(&path);
         db::open(&path).unwrap()
     }
@@ -1696,18 +2421,31 @@ mod tests {
     fn notes_push_and_apply_across_databases() {
         let source = fresh();
         let folder = crate::notes::create_note_node(&source, "folder", None, "工作").unwrap();
-        let note = crate::notes::create_note_node(&source, "note", Some(folder.id), "周报").unwrap();
+        let note =
+            crate::notes::create_note_node(&source, "note", Some(folder.id), "周报").unwrap();
         crate::notes::save_note(&source, note.id, "周报", "<p>本周</p>").unwrap();
 
         let pushed = collect_push_changes(&source, None).unwrap();
-        let notes: Vec<_> = pushed.iter().filter(|change| change.collection == "note_nodes").collect();
+        let notes: Vec<_> = pushed
+            .iter()
+            .filter(|change| change.collection == "note_nodes")
+            .collect();
         assert_eq!(notes.len(), 2);
-        let child = notes.iter().find(|change| change.payload["title"] == "周报").unwrap();
+        let child = notes
+            .iter()
+            .find(|change| change.payload["title"] == "周报")
+            .unwrap();
         assert!(child.payload["parentClientId"].is_string());
 
         let target = fresh();
         let mut reversed: Vec<_> = notes.into_iter().map(inbound).collect();
-        reversed.sort_by_key(|change| if change.payload["kind"] == "note" { 0 } else { 1 });
+        reversed.sort_by_key(|change| {
+            if change.payload["kind"] == "note" {
+                0
+            } else {
+                1
+            }
+        });
         apply_changes(&target, &reversed).unwrap();
         let listed = crate::notes::list_notes(&target).unwrap();
         assert_eq!(listed.len(), 2);
@@ -1732,13 +2470,24 @@ mod tests {
         let source = fresh();
         let note = crate::notes::create_note_node(&source, "note", None, "草稿").unwrap();
         let full = collect_push_changes(&source, None).unwrap();
-        assert!(full.iter().any(|change| change.collection == "note_nodes" && !change.deleted));
+        assert!(
+            full.iter()
+                .any(|change| change.collection == "note_nodes" && !change.deleted)
+        );
 
         let cursor = note.updated_at.clone();
         let boundary = collect_push_changes(&source, Some(&cursor)).unwrap();
-        assert!(boundary.iter().any(|change| change.collection == "note_nodes" && !change.deleted));
+        assert!(
+            boundary
+                .iter()
+                .any(|change| change.collection == "note_nodes" && !change.deleted)
+        );
         let later = collect_push_changes(&source, Some("2999-01-01T00:00:00Z")).unwrap();
-        assert!(later.iter().all(|change| change.deleted || change.collection != "note_nodes"));
+        assert!(
+            later
+                .iter()
+                .all(|change| change.deleted || change.collection != "note_nodes")
+        );
 
         crate::notes::save_note(&source, note.id, "草稿", "<p>改过</p>").unwrap();
         let edited = collect_push_changes(&source, Some(&cursor)).unwrap();
@@ -1748,7 +2497,11 @@ mod tests {
 
         crate::notes::delete_note(&source, note.id).unwrap();
         let deleted = collect_push_changes(&source, Some("2999-01-01T00:00:00Z")).unwrap();
-        assert!(deleted.iter().any(|change| change.collection == "note_nodes" && change.deleted));
+        assert!(
+            deleted
+                .iter()
+                .any(|change| change.collection == "note_nodes" && change.deleted)
+        );
     }
 
     #[test]
@@ -1756,14 +2509,25 @@ mod tests {
         let source = fresh();
         crate::notes::create_note_node(&source, "note", None, "旧").unwrap();
         let pushed = collect_push_changes(&source, None).unwrap();
-        let old = pushed.iter().find(|change| change.collection == "note_nodes").unwrap();
+        let old = pushed
+            .iter()
+            .find(|change| change.collection == "note_nodes")
+            .unwrap();
         let incoming = inbound(old);
         let target = fresh();
         apply_changes(&target, &[inbound(old)]).unwrap();
-        let copied = crate::notes::list_notes(&target).unwrap().into_iter().next().unwrap();
+        let copied = crate::notes::list_notes(&target)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
         crate::notes::save_note(&target, copied.id, "新", "<p>本地更新</p>").unwrap();
         apply_changes(&target, &[incoming]).unwrap();
-        let kept = crate::notes::list_notes(&target).unwrap().into_iter().next().unwrap();
+        let kept = crate::notes::list_notes(&target)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
         assert_eq!(kept.title, "新");
         assert_eq!(kept.body, "<p>本地更新</p>");
     }

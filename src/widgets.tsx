@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { isAndroid } from "./android/platform";
 
 export function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -98,6 +99,325 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
       </div>
     </div>
   );
+}
+
+const LIGHTBOX_MIN_SCALE = 1;
+const LIGHTBOX_MAX_SCALE = 5;
+const LIGHTBOX_DOUBLE_MS = 280;
+
+type LightboxTransform = { scale: number; x: number; y: number };
+
+function lightboxDistance(a: { clientX: number; clientY: number }, b: { clientX: number; clientY: number }) {
+  return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+}
+
+function lightboxMid(a: { clientX: number; clientY: number }, b: { clientX: number; clientY: number }) {
+  return { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 };
+}
+
+function clampLightboxScale(scale: number) {
+  return Math.min(LIGHTBOX_MAX_SCALE, Math.max(LIGHTBOX_MIN_SCALE, scale));
+}
+
+/** Full-screen note image preview with pinch / wheel zoom and pan. */
+export function ImageLightbox({ src, onClose }: { src: string | null; onClose: () => void }) {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const transformRef = useRef<LightboxTransform>({ scale: 1, x: 0, y: 0 });
+  const pinchRef = useRef<{
+    startDist: number;
+    startScale: number;
+    startX: number;
+    startY: number;
+    midX: number;
+    midY: number;
+  } | null>(null);
+  const panRef = useRef<{ startX: number; startY: number; originX: number; originY: number } | null>(null);
+  const movedRef = useRef(false);
+  const lastTapRef = useRef(0);
+  const [zoomed, setZoomed] = useState(false);
+
+  function applyTransform(next: LightboxTransform, animate = false) {
+    const scale = clampLightboxScale(next.scale);
+    const value = scale <= 1.02
+      ? { scale: 1, x: 0, y: 0 }
+      : { scale, x: next.x, y: next.y };
+    transformRef.current = value;
+    const node = imgRef.current;
+    if (node) {
+      node.style.transition = animate ? "transform 160ms ease" : "none";
+      node.style.transform = `translate3d(${value.x}px, ${value.y}px, 0) scale(${value.scale})`;
+    }
+    setZoomed(value.scale > 1.02);
+  }
+
+  function resetTransform(animate = false) {
+    applyTransform({ scale: 1, x: 0, y: 0 }, animate);
+  }
+
+  function zoomAt(clientX: number, clientY: number, nextScale: number, animate = false) {
+    const current = transformRef.current;
+    const scale = clampLightboxScale(nextScale);
+    if (scale <= 1.02) {
+      resetTransform(animate);
+      return;
+    }
+    const rect = imgRef.current?.getBoundingClientRect();
+    if (!rect) {
+      applyTransform({ scale, x: current.x, y: current.y }, animate);
+      return;
+    }
+    const ratio = scale / current.scale;
+    const ox = clientX - (rect.left + rect.width / 2);
+    const oy = clientY - (rect.top + rect.height / 2);
+    applyTransform({
+      scale,
+      x: current.x + ox * (1 - ratio),
+      y: current.y + oy * (1 - ratio),
+    }, animate);
+  }
+
+  useEffect(() => {
+    if (!src) return;
+    resetTransform();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [src, onClose]);
+
+  useEffect(() => {
+    if (!src) return;
+    const stage = stageRef.current;
+    if (!stage) return;
+
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const factor = event.deltaY < 0 ? 1.12 : 0.9;
+      zoomAt(event.clientX, event.clientY, transformRef.current.scale * factor);
+    };
+
+    const onTouchStart = (event: TouchEvent) => {
+      movedRef.current = false;
+      if (event.touches.length >= 2) {
+        panRef.current = null;
+        const a = event.touches[0];
+        const b = event.touches[1];
+        const mid = lightboxMid(a, b);
+        const current = transformRef.current;
+        pinchRef.current = {
+          startDist: Math.max(1, lightboxDistance(a, b)),
+          startScale: current.scale,
+          startX: current.x,
+          startY: current.y,
+          midX: mid.x,
+          midY: mid.y,
+        };
+        return;
+      }
+      if (event.touches.length === 1 && transformRef.current.scale > 1.02) {
+        pinchRef.current = null;
+        const touch = event.touches[0];
+        panRef.current = {
+          startX: touch.clientX,
+          startY: touch.clientY,
+          originX: transformRef.current.x,
+          originY: transformRef.current.y,
+        };
+      }
+    };
+
+    const onTouchMove = (event: TouchEvent) => {
+      if (event.touches.length >= 2) {
+        event.preventDefault();
+        movedRef.current = true;
+        const a = event.touches[0];
+        const b = event.touches[1];
+        if (!pinchRef.current) {
+          const mid = lightboxMid(a, b);
+          const current = transformRef.current;
+          pinchRef.current = {
+            startDist: Math.max(1, lightboxDistance(a, b)),
+            startScale: current.scale,
+            startX: current.x,
+            startY: current.y,
+            midX: mid.x,
+            midY: mid.y,
+          };
+        }
+        const pinch = pinchRef.current;
+        const mid = lightboxMid(a, b);
+        const nextScale = clampLightboxScale(pinch.startScale * (lightboxDistance(a, b) / pinch.startDist));
+        const dx = mid.x - pinch.midX;
+        const dy = mid.y - pinch.midY;
+        pinch.midX = mid.x;
+        pinch.midY = mid.y;
+        transformRef.current = {
+          ...transformRef.current,
+          x: transformRef.current.x + dx,
+          y: transformRef.current.y + dy,
+        };
+        zoomAt(mid.x, mid.y, nextScale);
+        return;
+      }
+      if (event.touches.length === 1 && panRef.current && transformRef.current.scale > 1.02) {
+        event.preventDefault();
+        const touch = event.touches[0];
+        const pan = panRef.current;
+        const dx = touch.clientX - pan.startX;
+        const dy = touch.clientY - pan.startY;
+        if (Math.hypot(dx, dy) > 4) movedRef.current = true;
+        applyTransform({
+          scale: transformRef.current.scale,
+          x: pan.originX + dx,
+          y: pan.originY + dy,
+        });
+      }
+    };
+
+    const onTouchEnd = (event: TouchEvent) => {
+      if (event.touches.length >= 2) return;
+      if (event.touches.length === 1) {
+        pinchRef.current = null;
+        const touch = event.touches[0];
+        panRef.current = {
+          startX: touch.clientX,
+          startY: touch.clientY,
+          originX: transformRef.current.x,
+          originY: transformRef.current.y,
+        };
+        return;
+      }
+      pinchRef.current = null;
+      panRef.current = null;
+      if (transformRef.current.scale < 1.05) resetTransform(true);
+      if (movedRef.current || event.changedTouches.length !== 1) return;
+      const now = Date.now();
+      const touch = event.changedTouches[0];
+      if (now - lastTapRef.current < LIGHTBOX_DOUBLE_MS) {
+        lastTapRef.current = 0;
+        if (transformRef.current.scale > 1.02) resetTransform(true);
+        else zoomAt(touch.clientX, touch.clientY, 2.5, true);
+      } else {
+        lastTapRef.current = now;
+        window.setTimeout(() => {
+          if (lastTapRef.current !== now) return;
+          if (movedRef.current) return;
+          if (transformRef.current.scale > 1.02) return;
+          onClose();
+        }, LIGHTBOX_DOUBLE_MS);
+      }
+    };
+
+    stage.addEventListener("wheel", onWheel, { passive: false });
+    stage.addEventListener("touchstart", onTouchStart, { passive: true });
+    stage.addEventListener("touchmove", onTouchMove, { passive: false });
+    stage.addEventListener("touchend", onTouchEnd);
+    stage.addEventListener("touchcancel", onTouchEnd);
+    return () => {
+      stage.removeEventListener("wheel", onWheel);
+      stage.removeEventListener("touchstart", onTouchStart);
+      stage.removeEventListener("touchmove", onTouchMove);
+      stage.removeEventListener("touchend", onTouchEnd);
+      stage.removeEventListener("touchcancel", onTouchEnd);
+    };
+  }, [src]);
+
+  if (!src) return null;
+
+  return createPortal(
+    <div
+      className={`image-lightbox${zoomed ? " is-zoomed" : ""}`}
+      role="dialog"
+      aria-modal="true"
+      aria-label="查看图片"
+      onClick={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (transformRef.current.scale > 1.02) {
+          resetTransform(true);
+          return;
+        }
+        if (!movedRef.current) onClose();
+      }}
+    >
+      <button
+        type="button"
+        className="image-lightbox-close"
+        aria-label="关闭"
+        onClick={(event) => {
+          event.stopPropagation();
+          onClose();
+        }}
+      >
+        ×
+      </button>
+      <div
+        ref={stageRef}
+        className="image-lightbox-stage"
+        onClick={(event) => {
+          event.stopPropagation();
+          if (event.detail > 1) return;
+          if (movedRef.current) return;
+          if (transformRef.current.scale > 1.02) {
+            resetTransform(true);
+            return;
+          }
+          const stamp = Date.now();
+          lastTapRef.current = stamp;
+          window.setTimeout(() => {
+            if (lastTapRef.current !== stamp) return;
+            onClose();
+          }, LIGHTBOX_DOUBLE_MS);
+        }}
+        onDoubleClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          lastTapRef.current = 0;
+          if (transformRef.current.scale > 1.02) resetTransform(true);
+          else zoomAt(event.clientX, event.clientY, 2.5, true);
+        }}
+        onPointerDown={(event) => {
+          if (event.pointerType !== "mouse" || event.button !== 0) return;
+          movedRef.current = false;
+          if (transformRef.current.scale <= 1.02) return;
+          panRef.current = {
+            startX: event.clientX,
+            startY: event.clientY,
+            originX: transformRef.current.x,
+            originY: transformRef.current.y,
+          };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          if (event.pointerType !== "mouse" || !panRef.current) return;
+          if (transformRef.current.scale <= 1.02) return;
+          const pan = panRef.current;
+          const dx = event.clientX - pan.startX;
+          const dy = event.clientY - pan.startY;
+          if (Math.hypot(dx, dy) > 3) movedRef.current = true;
+          applyTransform({
+            scale: transformRef.current.scale,
+            x: pan.originX + dx,
+            y: pan.originY + dy,
+          });
+        }}
+        onPointerUp={() => {
+          if (panRef.current && transformRef.current.scale <= 1.02) resetTransform(true);
+          panRef.current = null;
+        }}
+      >
+        <img ref={imgRef} src={src} alt="" draggable={false} />
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+export function imageSrcFromTarget(target: EventTarget | null): string | null {
+  if (!(target instanceof HTMLImageElement)) return null;
+  const src = target.currentSrc || target.getAttribute("src") || "";
+  return src.trim() || null;
 }
 
 const days = [

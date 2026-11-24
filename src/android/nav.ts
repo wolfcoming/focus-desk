@@ -1,11 +1,11 @@
-export type Tab = "todos" | "notes" | "today" | "projects" | "more";
+export type Tab = "todos" | "notes" | "today" | "projects" | "toolbox" | "more";
 
 export type Frame =
   | { type: "tab"; tab: Tab }
   | { type: "settings" }
-  | { type: "auth" }
   | { type: "project"; id: number }
   | { type: "sub"; projectId: number; subId: number }
+  | { type: "quotaHistory"; projectId: number; subId: number }
   | { type: "todo"; id: number };
 
 export type NavState = { stack: Frame[] };

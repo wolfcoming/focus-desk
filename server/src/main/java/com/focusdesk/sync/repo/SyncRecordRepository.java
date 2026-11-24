@@ -13,7 +13,11 @@ import org.springframework.data.repository.query.Param;
 public interface SyncRecordRepository extends JpaRepository<SyncRecord, Long> {
   Optional<SyncRecord> findByUserIdAndCollectionAndClientId(Long userId, String collection, String clientId);
 
-  List<SyncRecord> findByUserIdAndUpdatedAtGreaterThanOrderByUpdatedAtAsc(Long userId, Instant since);
+  List<SyncRecord> findByUserIdAndUpdatedAtGreaterThanAndUpdatedAtLessThanEqualOrderByUpdatedAtAsc(
+      Long userId,
+      Instant since,
+      Instant until
+  );
 
   long countByUserId(Long userId);
 

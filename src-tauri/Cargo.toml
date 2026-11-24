@@ -25,7 +25,6 @@ uuid = { version = "1", features = ["v4"] }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2"
-keyring = { version = "3", features = ["windows-native", "apple-native"] }
 
 [profile.release]
 codegen-units = 1

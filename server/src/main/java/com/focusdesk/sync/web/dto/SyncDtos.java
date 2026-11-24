@@ -20,7 +20,13 @@ public final class SyncDtos {
 
   public record SyncPushRequest(@NotNull @Valid List<SyncChange> changes) {}
 
-  public record SyncPushResult(String collection, String clientId, Instant updatedAt, String status) {}
+  public record SyncPushResult(
+      String collection,
+      String clientId,
+      Instant updatedAt,
+      String status,
+      SyncChange current
+  ) {}
 
   public record SyncPushResponse(List<SyncPushResult> results, Instant serverTime) {}
 

@@ -3,7 +3,7 @@
   "identifier": "desktop-only",
   "description": "Desktop tray and login autostart",
   "platforms": ["macOS", "windows", "linux"],
-  "windows": ["main", "reminder"],
+  "windows": ["main", "reminder", "countdown"],
   "permissions": [
     "core:window:allow-hide",
     "autostart:allow-enable",

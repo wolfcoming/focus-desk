@@ -71,7 +71,11 @@ pub fn load_config(conn: &rusqlite::Connection) -> Result<Option<AiConfig>, Stri
     let model = db::get_setting(conn, "ai_model")?
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "gpt-4o-mini".into());
-    Ok(Some(AiConfig { base_url, model, api_key }))
+    Ok(Some(AiConfig {
+        base_url,
+        model,
+        api_key,
+    }))
 }
 
 pub fn resolve_probe_config(
@@ -99,7 +103,11 @@ pub fn resolve_probe_config(
         .map(str::to_string)
         .or_else(|| stored.as_ref().map(|config| config.model.clone()))
         .unwrap_or_else(|| "gpt-4o-mini".into());
-    Ok(AiConfig { base_url, model, api_key })
+    Ok(AiConfig {
+        base_url,
+        model,
+        api_key,
+    })
 }
 
 pub async fn probe(config: AiConfig) -> Result<String, String> {
@@ -111,7 +119,9 @@ pub async fn probe(config: AiConfig) -> Result<String, String> {
         .as_deref()
         .map(|text| format!("\n思考过程：{}", text.chars().take(120).collect::<String>()))
         .unwrap_or_default();
-    Ok(format!("连接成功。模型 {model} 已响应：{snippet}{thinking}"))
+    Ok(format!(
+        "连接成功。模型 {model} 已响应：{snippet}{thinking}"
+    ))
 }
 
 pub async fn clarify(
@@ -128,11 +138,7 @@ pub async fn clarify(
             thinking: None,
         };
     };
-    let user = format!(
-        "原句：{}\n项目：{}",
-        item.title,
-        project_lines(projects),
-    );
+    let user = format!("原句：{}\n项目：{}", item.title, project_lines(projects),);
     match chat(
         &config,
         "你是个人任务整理助手。只返回一个 JSON 对象，不要解释，不要 Markdown。字段必须是扁平值：title/notes/waitingOn/dueAt/followUpAt 只能是字符串或 null，不能是对象；projectId 只能是数字或 null；important/urgent 只能是 true/false。kind 只能是 todo、task 或 waiting。todo=仍为待办但挂上项目；task=项目任务；waiting=阻塞项。都用 projectId（大项目 id）；todo 可填 subprojectId，task/waiting 不要填 subprojectId；waiting 还要给出 waitingOn 和 followUpAt。id 只能用给定的，不能编造。不要填 estimateMin。时间用 YYYY-MM-DDTHH:MM。",
@@ -217,7 +223,11 @@ pub async fn morning(config: Option<AiConfig>, suggestions: &[Suggested]) -> Mor
     }
 }
 
-pub async fn follow_up_lines(config: Option<AiConfig>, item: &Item, extra: &str) -> Result<FollowUpLines, String> {
+pub async fn follow_up_lines(
+    config: Option<AiConfig>,
+    item: &Item,
+    extra: &str,
+) -> Result<FollowUpLines, String> {
     let Some(config) = config else {
         return Err("还没有配置模型".into());
     };
@@ -226,8 +236,16 @@ pub async fn follow_up_lines(config: Option<AiConfig>, item: &Item, extra: &str)
         item.title,
         item.waiting_on.as_deref().unwrap_or("未写"),
         item.project_name.as_deref().unwrap_or("未挂项目"),
-        if item.notes.trim().is_empty() { "无" } else { item.notes.as_str() },
-        if extra.trim().is_empty() { "无" } else { extra.trim() }
+        if item.notes.trim().is_empty() {
+            "无"
+        } else {
+            item.notes.as_str()
+        },
+        if extra.trim().is_empty() {
+            "无"
+        } else {
+            extra.trim()
+        }
     );
     let reply = chat(
         &config,
@@ -270,7 +288,11 @@ fn parse_scripts(text: &str) -> Result<Vec<String>, String> {
     Ok(scripts)
 }
 
-pub async fn match_id(config: &AiConfig, text: &str, items: &[Item]) -> Result<(Option<i64>, Option<String>), String> {
+pub async fn match_id(
+    config: &AiConfig,
+    text: &str,
+    items: &[Item],
+) -> Result<(Option<i64>, Option<String>), String> {
     if text.trim().chars().count() < 2 || items.is_empty() {
         return Ok((None, None));
     }
@@ -395,7 +417,12 @@ fn message_thinking(message: &ChatMessage) -> Option<String> {
     }
 }
 
-fn parse_draft(text: &str, item: &Item, projects: &[Project], subs: &[Subproject]) -> Result<ItemDraft, String> {
+fn parse_draft(
+    text: &str,
+    item: &Item,
+    projects: &[Project],
+    subs: &[Subproject],
+) -> Result<ItemDraft, String> {
     let value = extract_json(text)?;
     let kind = match json_str(&value, &["kind"]).as_str() {
         "waiting" => "waiting".into(),
@@ -412,15 +439,19 @@ fn parse_draft(text: &str, item: &Item, projects: &[Project], subs: &[Subproject
     let project_id = json_i64(&value, &["projectId", "project_id"])
         .or_else(|| {
             json_i64(&value, &["subprojectId", "subproject_id"]).and_then(|id| {
-                subs.iter().find(|sub| sub.id == id).map(|sub| sub.project_id)
+                subs.iter()
+                    .find(|sub| sub.id == id)
+                    .map(|sub| sub.project_id)
             })
         })
         .filter(|id| projects.iter().any(|project| project.id == *id));
     let subproject_id = if kind == "todo" {
         json_i64(&value, &["subprojectId", "subproject_id"]).and_then(|id| {
-            subs.iter().find(|sub| {
-                sub.id == id && project_id.map(|pid| pid == sub.project_id).unwrap_or(false)
-            }).map(|sub| sub.id)
+            subs.iter()
+                .find(|sub| {
+                    sub.id == id && project_id.map(|pid| pid == sub.project_id).unwrap_or(false)
+                })
+                .map(|sub| sub.id)
         })
     } else {
         None
@@ -428,7 +459,11 @@ fn parse_draft(text: &str, item: &Item, projects: &[Project], subs: &[Subproject
     Ok(ItemDraft {
         id: Some(item.id),
         kind,
-        title: if title.trim().is_empty() { item.title.clone() } else { title },
+        title: if title.trim().is_empty() {
+            item.title.clone()
+        } else {
+            title
+        },
         notes,
         project_id,
         subproject_id,
@@ -460,7 +495,9 @@ fn json_get<'a>(value: &'a serde_json::Value, keys: &[&str]) -> Option<&'a serde
 }
 
 fn json_str(value: &serde_json::Value, keys: &[&str]) -> String {
-    json_get(value, keys).map(value_to_string).unwrap_or_default()
+    json_get(value, keys)
+        .map(value_to_string)
+        .unwrap_or_default()
 }
 
 fn json_i64(value: &serde_json::Value, keys: &[&str]) -> Option<i64> {
@@ -470,14 +507,15 @@ fn json_i64(value: &serde_json::Value, keys: &[&str]) -> Option<i64> {
     match raw {
         serde_json::Value::Number(number) => number.as_i64(),
         serde_json::Value::String(text) => text.trim().parse().ok(),
-        serde_json::Value::Object(map) => map
-            .get("id")
-            .or_else(|| map.get("value"))
-            .and_then(|inner| match inner {
-                serde_json::Value::Number(number) => number.as_i64(),
-                serde_json::Value::String(text) => text.trim().parse().ok(),
-                _ => None,
-            }),
+        serde_json::Value::Object(map) => {
+            map.get("id")
+                .or_else(|| map.get("value"))
+                .and_then(|inner| match inner {
+                    serde_json::Value::Number(number) => number.as_i64(),
+                    serde_json::Value::String(text) => text.trim().parse().ok(),
+                    _ => None,
+                })
+        }
         _ => None,
     }
 }
@@ -511,7 +549,9 @@ fn value_to_string(value: &serde_json::Value) -> String {
             .collect::<Vec<_>>()
             .join(" "),
         serde_json::Value::Object(map) => {
-            for key in ["text", "value", "content", "title", "notes", "summary", "body"] {
+            for key in [
+                "text", "value", "content", "title", "notes", "summary", "body",
+            ] {
                 if let Some(inner) = map.get(key) {
                     let text = value_to_string(inner);
                     if !text.trim().is_empty() {
@@ -523,7 +563,11 @@ fn value_to_string(value: &serde_json::Value) -> String {
                 map.get("date").and_then(|item| item.as_str()),
                 map.get("time").and_then(|item| item.as_str()),
             ) {
-                let time = if time.len() == 5 { format!("{time}:00") } else { time.to_string() };
+                let time = if time.len() == 5 {
+                    format!("{time}:00")
+                } else {
+                    time.to_string()
+                };
                 return format!("{date}T{time}");
             }
             String::new()
@@ -555,7 +599,11 @@ fn parse_morning(text: &str, allowed: &[MorningPick]) -> Result<Vec<MorningPick>
             picks.push(MorningPick {
                 id: pick.id,
                 title: known.title.clone(),
-                reason: if pick.reason.trim().is_empty() { known.reason.clone() } else { pick.reason },
+                reason: if pick.reason.trim().is_empty() {
+                    known.reason.clone()
+                } else {
+                    pick.reason
+                },
             });
         }
     }
@@ -570,7 +618,11 @@ fn blank_draft(item: &Item) -> ItemDraft {
         title: item.title.clone(),
         notes: item.notes.clone(),
         project_id: item.project_id,
-        subproject_id: if kind == "todo" { item.subproject_id } else { None },
+        subproject_id: if kind == "todo" {
+            item.subproject_id
+        } else {
+            None
+        },
         important: item.important,
         urgent: item.urgent,
         due_at: item.due_at.clone(),

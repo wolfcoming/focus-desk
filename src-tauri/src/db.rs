@@ -1,9 +1,9 @@
 use chrono::Duration;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::judge::{
-    class_name, parse_class, verdict_name, CurrentWork, InterruptClass, Judgment, Verdict,
+    CurrentWork, InterruptClass, Judgment, Verdict, class_name, parse_class, verdict_name,
 };
 use crate::timeutil::{self, now, parse_stored};
 
@@ -80,6 +80,24 @@ pub struct IdeaTag {
     pub pos_y: f64,
     pub z_index: i64,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaDay {
+    pub day: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaView {
+    pub subproject_id: i64,
+    pub target: i64,
+    pub unit: String,
+    pub today: String,
+    pub today_count: i64,
+    pub history: Vec<QuotaDay>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -367,13 +385,28 @@ pub fn open(path: &std::path::Path) -> Result<Connection, String> {
 
 fn migrate(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(SCHEMA).map_err(|err| err.to_string())?;
-    ensure_column(conn, "subprojects", "kind", "TEXT NOT NULL DEFAULT 'regular'")?;
+    ensure_column(
+        conn,
+        "subprojects",
+        "kind",
+        "TEXT NOT NULL DEFAULT 'regular'",
+    )?;
     ensure_column(conn, "subprojects", "progress", "TEXT NOT NULL DEFAULT ''")?;
     ensure_column(conn, "subprojects", "progress_percent", "INTEGER")?;
-    ensure_column(conn, "subprojects", "description", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(
+        conn,
+        "subprojects",
+        "description",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
     ensure_column(conn, "subprojects", "modules", "TEXT")?;
     ensure_column(conn, "subprojects", "notes", "TEXT NOT NULL DEFAULT ''")?;
-    ensure_column(conn, "subprojects", "retrospect", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(
+        conn,
+        "subprojects",
+        "retrospect",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS subproject_attachments (
            id INTEGER PRIMARY KEY,
@@ -385,7 +418,12 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|err| err.to_string())?;
     ensure_column(conn, "items", "urgent", "INTEGER NOT NULL DEFAULT 0")?;
-    if ensure_column(conn, "subprojects", "sort_order", "INTEGER NOT NULL DEFAULT 0")? {
+    if ensure_column(
+        conn,
+        "subprojects",
+        "sort_order",
+        "INTEGER NOT NULL DEFAULT 0",
+    )? {
         backfill_subproject_sort_orders(conn)?;
     }
     ensure_items_allow_todo(conn)?;
@@ -457,11 +495,31 @@ fn migrate(conn: &Connection) -> Result<(), String> {
         [],
     )
     .map_err(|err| err.to_string())?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS quota_configs (
+           subproject_id INTEGER PRIMARY KEY REFERENCES subprojects(id),
+           target INTEGER NOT NULL DEFAULT 8,
+           unit TEXT NOT NULL DEFAULT '',
+           updated_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS quota_days (
+           subproject_id INTEGER NOT NULL REFERENCES subprojects(id),
+           day TEXT NOT NULL,
+           count INTEGER NOT NULL DEFAULT 0,
+           updated_at TEXT NOT NULL,
+           PRIMARY KEY (subproject_id, day)
+         );",
+    )
+    .map_err(|err| err.to_string())?;
     purge_unreachable_work_items(conn)?;
     Ok(())
 }
 
-pub fn sync_client_id(conn: &Connection, collection: &str, local_id: i64) -> Result<String, String> {
+pub fn sync_client_id(
+    conn: &Connection,
+    collection: &str,
+    local_id: i64,
+) -> Result<String, String> {
     if let Some(existing) = conn
         .query_row(
             "SELECT client_id FROM sync_ids WHERE collection = ?1 AND local_id = ?2",
@@ -482,7 +540,11 @@ pub fn sync_client_id(conn: &Connection, collection: &str, local_id: i64) -> Res
     Ok(client_id)
 }
 
-pub fn sync_local_id(conn: &Connection, collection: &str, client_id: &str) -> Result<Option<i64>, String> {
+pub fn sync_local_id(
+    conn: &Connection,
+    collection: &str,
+    client_id: &str,
+) -> Result<Option<i64>, String> {
     conn.query_row(
         "SELECT local_id FROM sync_ids WHERE collection = ?1 AND client_id = ?2",
         params![collection, client_id],
@@ -493,12 +555,18 @@ pub fn sync_local_id(conn: &Connection, collection: &str, client_id: &str) -> Re
 }
 
 /// Like sync_local_id, but drops stale mappings when the row was deleted locally.
-pub fn sync_live_local_id(conn: &Connection, collection: &str, client_id: &str) -> Result<Option<i64>, String> {
+pub fn sync_live_local_id(
+    conn: &Connection,
+    collection: &str,
+    client_id: &str,
+) -> Result<Option<i64>, String> {
     let Some(local_id) = sync_local_id(conn, collection, client_id)? else {
         return Ok(None);
     };
     let table = match collection {
-        "projects" | "subprojects" | "items" | "work_logs" | "idea_tags" | "note_nodes" => collection,
+        "projects" | "subprojects" | "items" | "work_logs" | "idea_tags" | "note_nodes" => {
+            collection
+        }
         _ => return Ok(Some(local_id)),
     };
     let exists: bool = conn
@@ -516,7 +584,12 @@ pub fn sync_live_local_id(conn: &Connection, collection: &str, client_id: &str) 
     }
 }
 
-pub fn sync_bind(conn: &Connection, collection: &str, local_id: i64, client_id: &str) -> Result<(), String> {
+pub fn sync_bind(
+    conn: &Connection,
+    collection: &str,
+    local_id: i64,
+    client_id: &str,
+) -> Result<(), String> {
     conn.execute(
         "INSERT INTO sync_ids (collection, local_id, client_id) VALUES (?1, ?2, ?3)
          ON CONFLICT(collection, local_id) DO UPDATE SET client_id = excluded.client_id",
@@ -526,7 +599,11 @@ pub fn sync_bind(conn: &Connection, collection: &str, local_id: i64, client_id: 
     Ok(())
 }
 
-pub fn sync_unbind_client(conn: &Connection, collection: &str, client_id: &str) -> Result<(), String> {
+pub fn sync_unbind_client(
+    conn: &Connection,
+    collection: &str,
+    client_id: &str,
+) -> Result<(), String> {
     conn.execute(
         "DELETE FROM sync_ids WHERE collection = ?1 AND client_id = ?2",
         params![collection, client_id],
@@ -544,7 +621,12 @@ pub fn sync_unbind_local(conn: &Connection, collection: &str, local_id: i64) -> 
     Ok(())
 }
 
-pub fn sync_record_tombstone(conn: &Connection, collection: &str, client_id: &str, deleted_at: &str) -> Result<(), String> {
+pub fn sync_record_tombstone(
+    conn: &Connection,
+    collection: &str,
+    client_id: &str,
+    deleted_at: &str,
+) -> Result<(), String> {
     if client_id.trim().is_empty() {
         return Ok(());
     }
@@ -557,7 +639,11 @@ pub fn sync_record_tombstone(conn: &Connection, collection: &str, client_id: &st
     Ok(())
 }
 
-pub fn sync_tombstone_at(conn: &Connection, collection: &str, client_id: &str) -> Result<Option<String>, String> {
+pub fn sync_tombstone_at(
+    conn: &Connection,
+    collection: &str,
+    client_id: &str,
+) -> Result<Option<String>, String> {
     conn.query_row(
         "SELECT deleted_at FROM sync_tombstones WHERE collection = ?1 AND client_id = ?2",
         params![collection, client_id],
@@ -567,7 +653,11 @@ pub fn sync_tombstone_at(conn: &Connection, collection: &str, client_id: &str) -
     .map_err(|err| err.to_string())
 }
 
-pub fn sync_clear_tombstone(conn: &Connection, collection: &str, client_id: &str) -> Result<(), String> {
+pub fn sync_clear_tombstone(
+    conn: &Connection,
+    collection: &str,
+    client_id: &str,
+) -> Result<(), String> {
     conn.execute(
         "DELETE FROM sync_tombstones WHERE collection = ?1 AND client_id = ?2",
         params![collection, client_id],
@@ -589,7 +679,8 @@ pub fn sync_list_tombstones(conn: &Connection) -> Result<Vec<(String, String, St
             ))
         })
         .map_err(|err| err.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|err| err.to_string())
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|err| err.to_string())
 }
 
 fn sync_tombstone_locals(
@@ -614,11 +705,21 @@ fn sync_tombstone_locals(
     Ok(())
 }
 
-pub fn sync_tombstone_existing(conn: &Connection, collection: &str, local_id: i64, deleted_at: &str) -> Result<(), String> {
+pub fn sync_tombstone_existing(
+    conn: &Connection,
+    collection: &str,
+    local_id: i64,
+    deleted_at: &str,
+) -> Result<(), String> {
     sync_tombstone_local(conn, collection, local_id, deleted_at)
 }
 
-fn sync_tombstone_local(conn: &Connection, collection: &str, local_id: i64, deleted_at: &str) -> Result<(), String> {
+fn sync_tombstone_local(
+    conn: &Connection,
+    collection: &str,
+    local_id: i64,
+    deleted_at: &str,
+) -> Result<(), String> {
     if let Some(client_id) = conn
         .query_row(
             "SELECT client_id FROM sync_ids WHERE collection = ?1 AND local_id = ?2",
@@ -719,7 +820,12 @@ PRAGMA foreign_keys = ON;
     Ok(())
 }
 
-fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str) -> Result<bool, String> {
+fn ensure_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<bool, String> {
     let mut stmt = conn
         .prepare(&format!("PRAGMA table_info({table})"))
         .map_err(|err| err.to_string())?;
@@ -731,8 +837,11 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str)
     if names.iter().any(|name| name == column) {
         return Ok(false);
     }
-    conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"), [])
-        .map_err(|err| err.to_string())?;
+    conn.execute(
+        &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+        [],
+    )
+    .map_err(|err| err.to_string())?;
     Ok(true)
 }
 
@@ -744,7 +853,8 @@ fn backfill_subproject_sort_orders(conn: &Connection) -> Result<(), String> {
         let rows = stmt
             .query_map([], |row| row.get(0))
             .map_err(|err| err.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|err| err.to_string())?
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())?
     };
     for project_id in project_ids {
         let ids: Vec<i64> = {
@@ -757,7 +867,8 @@ fn backfill_subproject_sort_orders(conn: &Connection) -> Result<(), String> {
             let rows = stmt
                 .query_map(params![project_id], |row| row.get(0))
                 .map_err(|err| err.to_string())?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(|err| err.to_string())?
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|err| err.to_string())?
         };
         for (index, id) in ids.into_iter().enumerate() {
             conn.execute(
@@ -812,7 +923,8 @@ pub fn list_projects(conn: &Connection) -> Result<Vec<Project>, String> {
     let rows = stmt
         .query_map([], map_project)
         .map_err(|err| err.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|err| err.to_string())
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|err| err.to_string())
 }
 
 pub fn create_project(conn: &Connection, input: &NewProject) -> Result<Project, String> {
@@ -823,7 +935,9 @@ pub fn create_project(conn: &Connection, input: &NewProject) -> Result<Project, 
     if !matches!(input.status.as_str(), "upcoming" | "active" | "paused") {
         return Err("新建时只能是即将开始、进行中或暂停".into());
     }
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     let stamp = timeutil::now_iso();
     tx.execute(
         "INSERT INTO projects (name, outcome, status, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
@@ -865,15 +979,13 @@ pub fn auto_remind_enabled(conn: &Connection) -> Result<bool, String> {
     }
 }
 
-pub fn set_project_status(
-    conn: &Connection,
-    id: i64,
-    status: &str,
-) -> Result<Project, String> {
+pub fn set_project_status(conn: &Connection, id: i64, status: &str) -> Result<Project, String> {
     if !matches!(status, "upcoming" | "active" | "paused" | "archived") {
         return Err("状态无效".into());
     }
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     let stamp = timeutil::now_iso();
     let changed = tx
         .execute(
@@ -898,7 +1010,10 @@ pub fn set_project_status(
     get_project(conn, id)
 }
 
-pub fn list_subprojects(conn: &Connection, project_id: Option<i64>) -> Result<Vec<Subproject>, String> {
+pub fn list_subprojects(
+    conn: &Connection,
+    project_id: Option<i64>,
+) -> Result<Vec<Subproject>, String> {
     let sql = format!(
         "{SUB_FROM} WHERE (?1 IS NULL OR s.project_id = ?1)
          ORDER BY COALESCE(s.sort_order, 0), s.id"
@@ -907,7 +1022,8 @@ pub fn list_subprojects(conn: &Connection, project_id: Option<i64>) -> Result<Ve
     let rows = stmt
         .query_map(params![project_id], map_subproject)
         .map_err(|err| err.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|err| err.to_string())
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|err| err.to_string())
 }
 
 pub fn create_subproject(conn: &Connection, input: &NewSubproject) -> Result<Subproject, String> {
@@ -919,7 +1035,9 @@ pub fn create_subproject(conn: &Connection, input: &NewSubproject) -> Result<Sub
         "regular" | "periodic" => input.kind.as_str(),
         _ => return Err("子任务只能是常规任务或周期性任务".into()),
     };
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     let project = get_project(&tx, input.project_id)?;
     if project.status == "archived" {
         return Err("这个大项目已经归档".into());
@@ -985,7 +1103,11 @@ pub fn create_subproject(conn: &Connection, input: &NewSubproject) -> Result<Sub
         .map_err(|err| err.to_string())?;
     } else {
         let item_status = if progress == "done" { "done" } else { "open" };
-        let completed = if progress == "done" { Some(stamp.as_str()) } else { None };
+        let completed = if progress == "done" {
+            Some(stamp.as_str())
+        } else {
+            None
+        };
         tx.execute(
             "INSERT INTO items (kind, title, notes, project_id, subproject_id, important, urgent, due_at, status, interrupt_after_grace, created_at, updated_at, completed_at)
              VALUES ('task', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?9, ?10)",
@@ -1042,7 +1164,9 @@ pub fn set_subproject_status(
         return Err("状态无效".into());
     }
     let _ = pause_subproject_id;
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     let stamp = timeutil::now_iso();
     if status == "active" {
         let kind: String = tx
@@ -1087,13 +1211,20 @@ pub fn rename_subproject(conn: &Connection, id: i64, name: &str) -> Result<Subpr
     update_subproject(conn, id, name, &current.description)
 }
 
-pub fn update_subproject(conn: &Connection, id: i64, name: &str, description: &str) -> Result<Subproject, String> {
+pub fn update_subproject(
+    conn: &Connection,
+    id: i64,
+    name: &str,
+    description: &str,
+) -> Result<Subproject, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("子任务需要一个名称".into());
     }
     let description = description.trim().to_string();
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     let (old_name, kind): (String, String) = tx
         .query_row(
             "SELECT name, COALESCE(kind, 'regular') FROM subprojects WHERE id = ?1",
@@ -1140,7 +1271,12 @@ pub fn add_work_log(conn: &Connection, subproject_id: i64, body: &str) -> Result
     insert_work_log(conn, subproject_id, body, "key")
 }
 
-fn insert_work_log(conn: &Connection, subproject_id: i64, body: &str, kind: &str) -> Result<WorkLog, String> {
+fn insert_work_log(
+    conn: &Connection,
+    subproject_id: i64,
+    body: &str,
+    kind: &str,
+) -> Result<WorkLog, String> {
     let body = body.trim();
     if body.is_empty() {
         return Err(if kind == "work" {
@@ -1187,7 +1323,9 @@ pub fn update_work_log(conn: &Connection, id: i64, body: &str) -> Result<WorkLog
 }
 
 pub fn delete_work_log(conn: &Connection, id: i64) -> Result<(), String> {
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     let stamp = timeutil::now_iso();
     sync_tombstone_existing(&tx, "work_logs", id, &stamp)?;
     sync_unbind_local(&tx, "work_logs", id)?;
@@ -1261,7 +1399,8 @@ pub fn list_idea_tags(conn: &Connection, subproject_id: i64) -> Result<Vec<IdeaT
     let rows = stmt
         .query_map(params![subproject_id], map_idea_tag)
         .map_err(|err| err.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|err| err.to_string())
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|err| err.to_string())
 }
 
 pub fn add_idea_tag(
@@ -1311,7 +1450,12 @@ pub fn add_idea_tag(
     get_idea_tag(conn, conn.last_insert_rowid())
 }
 
-pub fn update_idea_tag(conn: &Connection, id: i64, body: &str, color: &str) -> Result<IdeaTag, String> {
+pub fn update_idea_tag(
+    conn: &Connection,
+    id: i64,
+    body: &str,
+    color: &str,
+) -> Result<IdeaTag, String> {
     let body = body.trim();
     let color = normalize_idea_color(color);
     let stamp = timeutil::now_iso();
@@ -1327,7 +1471,12 @@ pub fn update_idea_tag(conn: &Connection, id: i64, body: &str, color: &str) -> R
     get_idea_tag(conn, id)
 }
 
-pub fn move_idea_tag(conn: &Connection, id: i64, pos_x: f64, pos_y: f64) -> Result<IdeaTag, String> {
+pub fn move_idea_tag(
+    conn: &Connection,
+    id: i64,
+    pos_x: f64,
+    pos_y: f64,
+) -> Result<IdeaTag, String> {
     let subproject_id: i64 = conn
         .query_row(
             "SELECT subproject_id FROM idea_tags WHERE id = ?1",
@@ -1350,7 +1499,9 @@ pub fn move_idea_tag(conn: &Connection, id: i64, pos_x: f64, pos_y: f64) -> Resu
 }
 
 pub fn delete_idea_tag(conn: &Connection, id: i64) -> Result<(), String> {
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     let stamp = timeutil::now_iso();
     sync_tombstone_existing(&tx, "idea_tags", id, &stamp)?;
     sync_unbind_local(&tx, "idea_tags", id)?;
@@ -1384,9 +1535,15 @@ fn get_work_log(conn: &Connection, id: i64) -> Result<WorkLog, String> {
     .map_err(|_| "找不到这条记录".to_string())
 }
 
-pub fn set_subproject_due(conn: &Connection, id: i64, due_at: Option<&str>) -> Result<Subproject, String> {
+pub fn set_subproject_due(
+    conn: &Connection,
+    id: i64,
+    due_at: Option<&str>,
+) -> Result<Subproject, String> {
     let due = normalize_optional(due_at)?;
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     let kind: String = tx
         .query_row(
             "SELECT COALESCE(kind, 'regular') FROM subprojects WHERE id = ?1",
@@ -1417,9 +1574,15 @@ pub fn set_subproject_due(conn: &Connection, id: i64, due_at: Option<&str>) -> R
     get_subproject(conn, id)
 }
 
-pub fn set_subproject_repeat(conn: &Connection, id: i64, repeat_days: &str) -> Result<Subproject, String> {
+pub fn set_subproject_repeat(
+    conn: &Connection,
+    id: i64,
+    repeat_days: &str,
+) -> Result<Subproject, String> {
     let repeat = normalize_repeat(Some(repeat_days))?;
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     let kind: String = tx
         .query_row(
             "SELECT COALESCE(kind, 'regular') FROM subprojects WHERE id = ?1",
@@ -1456,7 +1619,9 @@ pub fn set_subproject_reminder(
     remind: bool,
     remind_at: Option<&str>,
 ) -> Result<Subproject, String> {
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     let kind: String = tx
         .query_row(
             "SELECT COALESCE(kind, 'regular') FROM subprojects WHERE id = ?1",
@@ -1503,7 +1668,9 @@ pub fn set_subproject_quadrant(
     important: bool,
     urgent: bool,
 ) -> Result<Subproject, String> {
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     let kind: String = tx
         .query_row(
             "SELECT COALESCE(kind, 'regular') FROM subprojects WHERE id = ?1",
@@ -1559,7 +1726,9 @@ pub fn set_subproject_progress(
         "done" => "done",
         _ => unreachable!(),
     };
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     let (kind, sub_status, project_id): (String, String, i64) = tx
         .query_row(
             "SELECT COALESCE(kind, 'regular'), status, project_id FROM subprojects WHERE id = ?1",
@@ -1680,26 +1849,46 @@ pub fn list_work_logs(conn: &Connection, project_id: Option<i64>) -> Result<Vec<
             })
         })
         .map_err(|err| err.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|err| err.to_string())
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|err| err.to_string())
 }
 
 fn purge_items(conn: &Connection, id_query: &str, id: i64, tombstone: bool) -> Result<(), String> {
-    let run = |sql: String| conn.execute(&sql, params![id]).map(|_| ()).map_err(|err| err.to_string());
+    let run = |sql: String| {
+        conn.execute(&sql, params![id])
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    };
     let days: Vec<String> = {
         let mut stmt = conn
-            .prepare(&format!("SELECT DISTINCT day FROM today_slots WHERE item_id IN ({id_query})"))
+            .prepare(&format!(
+                "SELECT DISTINCT day FROM today_slots WHERE item_id IN ({id_query})"
+            ))
             .map_err(|err| err.to_string())?;
         let rows = stmt
             .query_map(params![id], |row| row.get(0))
             .map_err(|err| err.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|err| err.to_string())?
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())?
     };
-    run(format!("DELETE FROM today_slots WHERE item_id IN ({id_query})"))?;
-    run(format!("DELETE FROM today_completions WHERE item_id IN ({id_query})"))?;
-    run(format!("DELETE FROM daily_marks WHERE item_id IN ({id_query})"))?;
-    run(format!("UPDATE activity_logs SET matched_item_id = NULL WHERE matched_item_id IN ({id_query})"))?;
-    run(format!("UPDATE activity_logs SET incoming_item_id = NULL WHERE incoming_item_id IN ({id_query})"))?;
-    run(format!("DELETE FROM reminder_state WHERE item_id IN ({id_query})"))?;
+    run(format!(
+        "DELETE FROM today_slots WHERE item_id IN ({id_query})"
+    ))?;
+    run(format!(
+        "DELETE FROM today_completions WHERE item_id IN ({id_query})"
+    ))?;
+    run(format!(
+        "DELETE FROM daily_marks WHERE item_id IN ({id_query})"
+    ))?;
+    run(format!(
+        "UPDATE activity_logs SET matched_item_id = NULL WHERE matched_item_id IN ({id_query})"
+    ))?;
+    run(format!(
+        "UPDATE activity_logs SET incoming_item_id = NULL WHERE incoming_item_id IN ({id_query})"
+    ))?;
+    run(format!(
+        "DELETE FROM reminder_state WHERE item_id IN ({id_query})"
+    ))?;
     if tombstone {
         let deleted_at = timeutil::now_iso();
         sync_tombstone_locals(conn, "items", id_query, id, &deleted_at)?;
@@ -1727,7 +1916,8 @@ pub fn purge_unreachable_work_items(conn: &Connection) -> Result<(), String> {
         let rows = stmt
             .query_map([], |row| row.get(0))
             .map_err(|err| err.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|err| err.to_string())?
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())?
     };
     for id in ids {
         purge_items(conn, "SELECT ?1", id, false)?;
@@ -1742,7 +1932,12 @@ pub fn delete_subproject_rows(conn: &Connection, id: i64) -> Result<(), String> 
 }
 
 fn delete_subproject_rows_inner(conn: &Connection, id: i64, tombstone: bool) -> Result<(), String> {
-    purge_items(conn, "SELECT id FROM items WHERE subproject_id = ?1", id, tombstone)?;
+    purge_items(
+        conn,
+        "SELECT id FROM items WHERE subproject_id = ?1",
+        id,
+        tombstone,
+    )?;
     if tombstone {
         let deleted_at = timeutil::now_iso();
         sync_tombstone_locals(
@@ -1766,6 +1961,7 @@ fn delete_subproject_rows_inner(conn: &Connection, id: i64, tombstone: bool) -> 
             id,
             &deleted_at,
         )?;
+        tombstone_quota_for_subproject(conn, id, &deleted_at)?;
         sync_tombstone_local(conn, "subprojects", id, &deleted_at)?;
     }
     conn.execute(
@@ -1773,34 +1969,104 @@ fn delete_subproject_rows_inner(conn: &Connection, id: i64, tombstone: bool) -> 
         params![id],
     )
     .map_err(|err| err.to_string())?;
-    conn.execute("DELETE FROM work_logs WHERE subproject_id = ?1", params![id])
-        .map_err(|err| err.to_string())?;
+    conn.execute(
+        "DELETE FROM work_logs WHERE subproject_id = ?1",
+        params![id],
+    )
+    .map_err(|err| err.to_string())?;
     conn.execute(
         "DELETE FROM sync_ids WHERE collection = 'idea_tags' AND local_id IN (SELECT id FROM idea_tags WHERE subproject_id = ?1)",
         params![id],
     )
     .map_err(|err| err.to_string())?;
-    conn.execute("DELETE FROM idea_tags WHERE subproject_id = ?1", params![id])
-        .map_err(|err| err.to_string())?;
+    conn.execute(
+        "DELETE FROM idea_tags WHERE subproject_id = ?1",
+        params![id],
+    )
+    .map_err(|err| err.to_string())?;
     conn.execute(
         "DELETE FROM sync_ids WHERE collection = 'subproject_attachments' AND local_id IN (SELECT id FROM subproject_attachments WHERE subproject_id = ?1)",
         params![id],
     )
     .map_err(|err| err.to_string())?;
-    conn.execute("DELETE FROM subproject_attachments WHERE subproject_id = ?1", params![id])
-        .map_err(|err| err.to_string())?;
-    conn.execute("DELETE FROM reminder_state WHERE subproject_id = ?1", params![id])
-        .map_err(|err| err.to_string())?;
+    conn.execute(
+        "DELETE FROM subproject_attachments WHERE subproject_id = ?1",
+        params![id],
+    )
+    .map_err(|err| err.to_string())?;
+    conn.execute(
+        "DELETE FROM quota_days WHERE subproject_id = ?1",
+        params![id],
+    )
+    .map_err(|err| err.to_string())?;
+    conn.execute(
+        "DELETE FROM quota_configs WHERE subproject_id = ?1",
+        params![id],
+    )
+    .map_err(|err| err.to_string())?;
+    conn.execute(
+        "DELETE FROM reminder_state WHERE subproject_id = ?1",
+        params![id],
+    )
+    .map_err(|err| err.to_string())?;
     sync_unbind_local(conn, "subprojects", id)?;
     conn.execute("DELETE FROM subprojects WHERE id = ?1", params![id])
         .map_err(|err| err.to_string())?;
     Ok(())
 }
 
+fn tombstone_quota_for_subproject(
+    conn: &Connection,
+    subproject_id: i64,
+    deleted_at: &str,
+) -> Result<(), String> {
+    let sub_client = sync_client_id(conn, "subprojects", subproject_id)?;
+    if conn
+        .query_row(
+            "SELECT 1 FROM quota_configs WHERE subproject_id = ?1",
+            params![subproject_id],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(|err| err.to_string())?
+        .is_some()
+    {
+        sync_record_tombstone(
+            conn,
+            "quota_configs",
+            &format!("quota_cfg:{sub_client}"),
+            deleted_at,
+        )?;
+    }
+    let mut stmt = conn
+        .prepare("SELECT day FROM quota_days WHERE subproject_id = ?1")
+        .map_err(|err| err.to_string())?;
+    let days = stmt
+        .query_map(params![subproject_id], |row| row.get::<_, String>(0))
+        .map_err(|err| err.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| err.to_string())?;
+    for day in days {
+        sync_record_tombstone(
+            conn,
+            "quota_days",
+            &format!("quota_day:{sub_client}:{day}"),
+            deleted_at,
+        )?;
+    }
+    Ok(())
+}
+
 pub fn delete_subproject(conn: &Connection, id: i64) -> Result<(), String> {
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     let found: i64 = tx
-        .query_row("SELECT COUNT(*) FROM subprojects WHERE id = ?1", params![id], |row| row.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM subprojects WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
         .map_err(|err| err.to_string())?;
     if found != 1 {
         return Err("找不到这个子任务".into());
@@ -1845,6 +2111,16 @@ fn delete_project_rows_inner(conn: &Connection, id: i64, tombstone: bool) -> Res
             id,
             &deleted_at,
         )?;
+        let mut sub_ids = conn
+            .prepare("SELECT id FROM subprojects WHERE project_id = ?1")
+            .map_err(|err| err.to_string())?;
+        let sub_rows = sub_ids
+            .query_map(params![id], |row| row.get::<_, i64>(0))
+            .map_err(|err| err.to_string())?;
+        for row in sub_rows {
+            let sub_id = row.map_err(|err| err.to_string())?;
+            tombstone_quota_for_subproject(conn, sub_id, &deleted_at)?;
+        }
         sync_tombstone_locals(
             conn,
             "subprojects",
@@ -1896,6 +2172,16 @@ fn delete_project_rows_inner(conn: &Connection, id: i64, tombstone: bool) -> Res
     )
     .map_err(|err| err.to_string())?;
     conn.execute(
+        "DELETE FROM quota_days WHERE subproject_id IN (SELECT id FROM subprojects WHERE project_id = ?1)",
+        params![id],
+    )
+    .map_err(|err| err.to_string())?;
+    conn.execute(
+        "DELETE FROM quota_configs WHERE subproject_id IN (SELECT id FROM subprojects WHERE project_id = ?1)",
+        params![id],
+    )
+    .map_err(|err| err.to_string())?;
+    conn.execute(
         "DELETE FROM sync_ids WHERE collection = 'subprojects' AND local_id IN (SELECT id FROM subprojects WHERE project_id = ?1)",
         params![id],
     )
@@ -1909,9 +2195,15 @@ fn delete_project_rows_inner(conn: &Connection, id: i64, tombstone: bool) -> Res
 }
 
 pub fn delete_project(conn: &Connection, id: i64) -> Result<(), String> {
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     let found: i64 = tx
-        .query_row("SELECT COUNT(*) FROM projects WHERE id = ?1", params![id], |row| row.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM projects WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
         .map_err(|err| err.to_string())?;
     if found != 1 {
         return Err("找不到这个大项目".into());
@@ -1972,7 +2264,9 @@ pub fn save_item(conn: &Connection, draft: &ItemDraft) -> Result<Item, String> {
         }
     }
     let stamp = timeutil::now_iso();
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     if prepared.kind == "task" && prepared.subproject_id.is_none() {
         let project_id = prepared.project_id.ok_or("项目任务要挂在大项目上")?;
         let project = get_project(&tx, project_id)?;
@@ -2054,7 +2348,8 @@ pub fn list_items(conn: &Connection, kind: Option<&str>) -> Result<Vec<Item>, St
     let rows = stmt
         .query_map(params![kind], map_item)
         .map_err(|err| err.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|err| err.to_string())
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|err| err.to_string())
 }
 
 pub fn get_item(conn: &Connection, id: i64) -> Result<Item, String> {
@@ -2158,7 +2453,9 @@ pub fn start_item(conn: &Connection, id: i64) -> Result<Item, String> {
         return Err("只有项目任务可以标成正在做".into());
     }
     let stamp = timeutil::now_iso();
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     tx.execute(
         "UPDATE items SET status = 'open', updated_at = ?1 WHERE status = 'doing' AND id != ?2",
         params![stamp, id],
@@ -2197,7 +2494,9 @@ pub fn set_today(conn: &Connection, ids: &[i64]) -> Result<(), String> {
             .into_iter()
             .collect()
     };
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     tx.execute("DELETE FROM today_slots WHERE day = ?1", params![day])
         .map_err(|err| err.to_string())?;
     for (index, id) in ids.iter().enumerate() {
@@ -2219,7 +2518,11 @@ pub fn set_today(conn: &Connection, ids: &[i64]) -> Result<(), String> {
         )
         .map_err(|err| err.to_string())?;
     }
-    set_setting(&tx, &format!("sync_today_slots_at:{day}"), &timeutil::now_iso())?;
+    set_setting(
+        &tx,
+        &format!("sync_today_slots_at:{day}"),
+        &timeutil::now_iso(),
+    )?;
     tx.commit().map_err(|err| err.to_string())?;
     Ok(())
 }
@@ -2446,9 +2749,13 @@ pub fn postpone_reminder_due(
 }
 
 pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>, String> {
-    conn.query_row("SELECT value FROM settings WHERE key = ?1", params![key], |row| row.get(0))
-        .optional()
-        .map_err(|err| err.to_string())
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = ?1",
+        params![key],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|err| err.to_string())
 }
 
 pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
@@ -2463,16 +2770,30 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), Stri
 
 fn ensure_setting(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
     let existing: Option<String> = conn
-        .query_row("SELECT value FROM settings WHERE key = ?1", params![key], |row| row.get(0))
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            params![key],
+            |row| row.get(0),
+        )
         .optional()
         .map_err(|err| err.to_string())?;
-    if existing.as_deref().map(str::trim).is_some_and(|text| !text.is_empty()) {
+    if existing
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|text| !text.is_empty())
+    {
         return Ok(());
     }
     set_setting(conn, key, value)
 }
 
-fn insert_project(conn: &Connection, name: &str, outcome: &str, status: &str, stamp: &str) -> Result<i64, String> {
+fn insert_project(
+    conn: &Connection,
+    name: &str,
+    outcome: &str,
+    status: &str,
+    stamp: &str,
+) -> Result<i64, String> {
     conn.execute(
         "INSERT INTO projects (name, outcome, status, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
         params![name, outcome, status, stamp],
@@ -2589,7 +2910,11 @@ pub fn seed_demo(conn: &Connection) -> Result<(), String> {
     let clock = |delta: i64| -> String {
         let shifted = moment + Duration::minutes(delta);
         if shifted.date_naive() != today {
-            if delta < 0 { "00:00".into() } else { "23:59".into() }
+            if delta < 0 {
+                "00:00".into()
+            } else {
+                "23:59".into()
+            }
         } else {
             shifted.format("%H:%M").to_string()
         }
@@ -2606,14 +2931,26 @@ pub fn seed_demo(conn: &Connection) -> Result<(), String> {
     };
     let chore_due = {
         let candidate = moment + Duration::hours(2);
-        if candidate.date_naive() == today { candidate } else { moment }
+        if candidate.date_naive() == today {
+            candidate
+        } else {
+            moment
+        }
     };
 
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
-    tx.execute("UPDATE projects SET status = 'paused', updated_at = ?1 WHERE status = 'active'", params![stamp])
+    let tx = conn
+        .unchecked_transaction()
         .map_err(|err| err.to_string())?;
-    tx.execute("UPDATE subprojects SET status = 'paused', updated_at = ?1 WHERE status = 'active'", params![stamp])
-        .map_err(|err| err.to_string())?;
+    tx.execute(
+        "UPDATE projects SET status = 'paused', updated_at = ?1 WHERE status = 'active'",
+        params![stamp],
+    )
+    .map_err(|err| err.to_string())?;
+    tx.execute(
+        "UPDATE subprojects SET status = 'paused', updated_at = ?1 WHERE status = 'active'",
+        params![stamp],
+    )
+    .map_err(|err| err.to_string())?;
 
     let delivery = insert_project(&tx, "客户交付", "这个月把合同签下来", "active", &stamp)?;
     let launch = insert_project(&tx, "产品发布", "官网和报名链接可用", "active", &stamp)?;
@@ -2628,45 +2965,280 @@ pub fn seed_demo(conn: &Connection) -> Result<(), String> {
     let quote_target = (today + Duration::days(5)).format("%Y-%m-%d").to_string();
     let accept_target = (today + Duration::days(12)).format("%Y-%m-%d").to_string();
     let quote = insert_sub(
-        &tx, delivery, "报价确认", "客户书面接受第三版报价",
+        &tx,
+        delivery,
+        "报价确认",
+        "客户书面接受第三版报价",
         Some(&quote_target),
-        "active", &timeutil::iso(moment - Duration::minutes(40)), None, &stamp,
+        "active",
+        &timeutil::iso(moment - Duration::minutes(40)),
+        None,
+        &stamp,
     )?;
-    let contract = insert_sub(&tx, delivery, "合同盖章", "双方都盖完章并回传扫描件", None, "active", &stamp, None, &stamp)?;
+    let contract = insert_sub(
+        &tx,
+        delivery,
+        "合同盖章",
+        "双方都盖完章并回传扫描件",
+        None,
+        "active",
+        &stamp,
+        None,
+        &stamp,
+    )?;
     let payment = insert_sub(
-        &tx, delivery, "首付款跟进", "首款到账并开票",
+        &tx,
+        delivery,
+        "首付款跟进",
+        "首款到账并开票",
         Some(&accept_target),
-        "active", &timeutil::iso(moment - Duration::hours(5)), None, &stamp,
+        "active",
+        &timeutil::iso(moment - Duration::hours(5)),
+        None,
+        &stamp,
     )?;
     let handover = insert_sub(
-        &tx, delivery, "交付清单", "验收项全部勾完", None, "active", &stamp, None, &stamp,
+        &tx,
+        delivery,
+        "交付清单",
+        "验收项全部勾完",
+        None,
+        "active",
+        &stamp,
+        None,
+        &stamp,
     )?;
-    let _old_plan = insert_sub(&tx, delivery, "旧方案", "旧报价方案归档，不再改", None, "paused", &timeutil::iso(moment - Duration::days(6)), None, &stamp)?;
+    let _old_plan = insert_sub(
+        &tx,
+        delivery,
+        "旧方案",
+        "旧报价方案归档，不再改",
+        None,
+        "paused",
+        &timeutil::iso(moment - Duration::days(6)),
+        None,
+        &stamp,
+    )?;
     let _kickoff = insert_sub(
-        &tx, delivery, "启动会纪要", "纪要已同步双方", None, "done", &timeutil::iso(moment - Duration::days(3)), None, &stamp,
+        &tx,
+        delivery,
+        "启动会纪要",
+        "纪要已同步双方",
+        None,
+        "done",
+        &timeutil::iso(moment - Duration::days(3)),
+        None,
+        &stamp,
     )?;
-    let homepage = insert_sub(&tx, launch, "官网文案", "首页能讲清产品是做什么的", None, "active", &stamp, None, &stamp)?;
-    let signup = insert_sub(&tx, launch, "报名页联调", "表单能提交并收到通知", None, "active", &timeutil::iso(moment - Duration::hours(8)), None, &stamp)?;
-    let tracking = insert_sub(&tx, launch, "埋点核对", "报名按钮的点击被记下来", None, "active", &stamp, None, &stamp)?;
-    let faq = insert_sub(&tx, launch, "FAQ 文案", "十个高频问题写完", None, "active", &stamp, None, &stamp)?;
-    let _gray = insert_sub(&tx, launch, "灰度开关", "先对内部打开", None, "paused", &timeutil::iso(moment - Duration::days(1)), None, &stamp)?;
-    let assets = insert_sub(&tx, launch, "素材归档", "终稿都在网盘对应文件夹", None, "done", &timeutil::iso(moment - Duration::days(1)), None, &stamp)?;
-    let _mail = insert_sub(&tx, launch, "邮件模板", "报名成功邮件已上线", None, "done", &timeutil::iso(moment - Duration::days(2)), None, &stamp)?;
+    let homepage = insert_sub(
+        &tx,
+        launch,
+        "官网文案",
+        "首页能讲清产品是做什么的",
+        None,
+        "active",
+        &stamp,
+        None,
+        &stamp,
+    )?;
+    let signup = insert_sub(
+        &tx,
+        launch,
+        "报名页联调",
+        "表单能提交并收到通知",
+        None,
+        "active",
+        &timeutil::iso(moment - Duration::hours(8)),
+        None,
+        &stamp,
+    )?;
+    let tracking = insert_sub(
+        &tx,
+        launch,
+        "埋点核对",
+        "报名按钮的点击被记下来",
+        None,
+        "active",
+        &stamp,
+        None,
+        &stamp,
+    )?;
+    let faq = insert_sub(
+        &tx,
+        launch,
+        "FAQ 文案",
+        "十个高频问题写完",
+        None,
+        "active",
+        &stamp,
+        None,
+        &stamp,
+    )?;
+    let _gray = insert_sub(
+        &tx,
+        launch,
+        "灰度开关",
+        "先对内部打开",
+        None,
+        "paused",
+        &timeutil::iso(moment - Duration::days(1)),
+        None,
+        &stamp,
+    )?;
+    let assets = insert_sub(
+        &tx,
+        launch,
+        "素材归档",
+        "终稿都在网盘对应文件夹",
+        None,
+        "done",
+        &timeutil::iso(moment - Duration::days(1)),
+        None,
+        &stamp,
+    )?;
+    let _mail = insert_sub(
+        &tx,
+        launch,
+        "邮件模板",
+        "报名成功邮件已上线",
+        None,
+        "done",
+        &timeutil::iso(moment - Duration::days(2)),
+        None,
+        &stamp,
+    )?;
     let weekly = insert_sub(
-        &tx, team, "周报材料", "周五能发出这周的三件进展", None, "active",
-        &timeutil::iso(moment - Duration::days(4)), None, &stamp,
+        &tx,
+        team,
+        "周报材料",
+        "周五能发出这周的三件进展",
+        None,
+        "active",
+        &timeutil::iso(moment - Duration::days(4)),
+        None,
+        &stamp,
     )?;
-    let _one_on_one = insert_sub(&tx, team, "一对一纪要", "本周两场已记完", None, "active", &stamp, None, &stamp)?;
-    let _tools = insert_sub(&tx, team, "工具账单", "订阅费用对上", None, "done", &timeutil::iso(moment - Duration::days(5)), None, &stamp)?;
-    let jd = insert_sub(&tx, hiring, "JD 定稿", "产品和设计各一版", None, "active", &stamp, None, &stamp)?;
-    let interview = insert_sub(&tx, hiring, "一面安排", "本周排出三场", None, "active", &timeutil::iso(moment - Duration::hours(20)), None, &stamp)?;
-    let _offer = insert_sub(&tx, hiring, "Offer 沟通", "谈妥一候选人", None, "paused", &timeutil::iso(moment - Duration::days(2)), None, &stamp)?;
-    let topics = insert_sub(&tx, content, "周更选题", "下周三题定好", None, "active", &stamp, None, &stamp)?;
-    let script = insert_sub(&tx, content, "短视频脚本", "两条可拍的脚本", None, "active", &stamp, None, &stamp)?;
-    let _library = insert_sub(&tx, content, "素材库整理", "分类和命名统一", None, "done", &timeutil::iso(moment - Duration::days(4)), None, &stamp)?;
-    let _scope = insert_sub(&tx, planning, "范围草案", "三条线各自写清不做什么", None, "paused", &timeutil::iso(moment - Duration::days(2)), None, &stamp)?;
-    let _roadmap = insert_sub(&tx, planning, "路线草图", "按月排一版", None, "paused", &timeutil::iso(moment - Duration::days(1)), None, &stamp)?;
-    let _migration = insert_sub(&tx, archived, "数据核对", "旧库记录抽查通过", None, "archived", &timeutil::iso(moment - Duration::days(40)), None, &stamp)?;
+    let _one_on_one = insert_sub(
+        &tx,
+        team,
+        "一对一纪要",
+        "本周两场已记完",
+        None,
+        "active",
+        &stamp,
+        None,
+        &stamp,
+    )?;
+    let _tools = insert_sub(
+        &tx,
+        team,
+        "工具账单",
+        "订阅费用对上",
+        None,
+        "done",
+        &timeutil::iso(moment - Duration::days(5)),
+        None,
+        &stamp,
+    )?;
+    let jd = insert_sub(
+        &tx,
+        hiring,
+        "JD 定稿",
+        "产品和设计各一版",
+        None,
+        "active",
+        &stamp,
+        None,
+        &stamp,
+    )?;
+    let interview = insert_sub(
+        &tx,
+        hiring,
+        "一面安排",
+        "本周排出三场",
+        None,
+        "active",
+        &timeutil::iso(moment - Duration::hours(20)),
+        None,
+        &stamp,
+    )?;
+    let _offer = insert_sub(
+        &tx,
+        hiring,
+        "Offer 沟通",
+        "谈妥一候选人",
+        None,
+        "paused",
+        &timeutil::iso(moment - Duration::days(2)),
+        None,
+        &stamp,
+    )?;
+    let topics = insert_sub(
+        &tx,
+        content,
+        "周更选题",
+        "下周三题定好",
+        None,
+        "active",
+        &stamp,
+        None,
+        &stamp,
+    )?;
+    let script = insert_sub(
+        &tx,
+        content,
+        "短视频脚本",
+        "两条可拍的脚本",
+        None,
+        "active",
+        &stamp,
+        None,
+        &stamp,
+    )?;
+    let _library = insert_sub(
+        &tx,
+        content,
+        "素材库整理",
+        "分类和命名统一",
+        None,
+        "done",
+        &timeutil::iso(moment - Duration::days(4)),
+        None,
+        &stamp,
+    )?;
+    let _scope = insert_sub(
+        &tx,
+        planning,
+        "范围草案",
+        "三条线各自写清不做什么",
+        None,
+        "paused",
+        &timeutil::iso(moment - Duration::days(2)),
+        None,
+        &stamp,
+    )?;
+    let _roadmap = insert_sub(
+        &tx,
+        planning,
+        "路线草图",
+        "按月排一版",
+        None,
+        "paused",
+        &timeutil::iso(moment - Duration::days(1)),
+        None,
+        &stamp,
+    )?;
+    let _migration = insert_sub(
+        &tx,
+        archived,
+        "数据核对",
+        "旧库记录抽查通过",
+        None,
+        "archived",
+        &timeutil::iso(moment - Duration::days(40)),
+        None,
+        &stamp,
+    )?;
 
     for (id, progress, percent) in [
         (quote, "doing", Some(65i64)),
@@ -2699,158 +3271,820 @@ pub fn seed_demo(conn: &Connection) -> Result<(), String> {
     }
 
     let quote_task = insert_item(
-        &tx, "task", "改第三版报价", "客户昨晚回了修改点，先对齐口径。",
-        Some(delivery), Some(quote), Some(1), Some(&timeutil::iso(moment - Duration::hours(2))), Some(25), "doing",
-        None, None, None, None, 0, None, None, Some(&timeutil::iso(moment - Duration::minutes(12))), None, None, &stamp,
+        &tx,
+        "task",
+        "改第三版报价",
+        "客户昨晚回了修改点，先对齐口径。",
+        Some(delivery),
+        Some(quote),
+        Some(1),
+        Some(&timeutil::iso(moment - Duration::hours(2))),
+        Some(25),
+        "doing",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        Some(&timeutil::iso(moment - Duration::minutes(12))),
+        None,
+        None,
+        &stamp,
     )?;
     let legal_task = insert_item(
-        &tx, "task", "把修改意见回给法务", "今天要处理，但还没到最后半小时。",
-        Some(delivery), Some(contract), Some(1), Some(&timeutil::iso(later_today)), Some(50), "open",
-        None, None, None, None, 0, None, None, None, None, None, &stamp,
+        &tx,
+        "task",
+        "把修改意见回给法务",
+        "今天要处理，但还没到最后半小时。",
+        Some(delivery),
+        Some(contract),
+        Some(1),
+        Some(&timeutil::iso(later_today)),
+        Some(50),
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
     )?;
     let copy_task = insert_item(
-        &tx, "task", "写首页主标题", "没有硬截止的重要任务。",
-        Some(launch), Some(homepage), Some(1), None, Some(90), "open",
-        None, None, None, None, 0, None, None, None, None, None, &stamp,
+        &tx,
+        "task",
+        "写首页主标题",
+        "没有硬截止的重要任务。",
+        Some(launch),
+        Some(homepage),
+        Some(1),
+        None,
+        Some(90),
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
     )?;
     let chore_id = insert_item(
-        &tx, "task", "核对报名按钮", "不重要，今天到期，只进杂事，不单独弹窗。",
-        Some(launch), Some(tracking), Some(0), Some(&timeutil::iso(chore_due)), None, "open",
-        None, None, None, None, 0, None, None, None, None, None, &stamp,
+        &tx,
+        "task",
+        "核对报名按钮",
+        "不重要，今天到期，只进杂事，不单独弹窗。",
+        Some(launch),
+        Some(tracking),
+        Some(0),
+        Some(&timeutil::iso(chore_due)),
+        None,
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
     )?;
-    tx.execute("UPDATE items SET urgent = 1 WHERE id = ?1", params![chore_id])
-        .map_err(|err| err.to_string())?;
+    tx.execute(
+        "UPDATE items SET urgent = 1 WHERE id = ?1",
+        params![chore_id],
+    )
+    .map_err(|err| err.to_string())?;
     insert_item(
-        &tx, "task", "收集本周完成的三件事", "子任务已经四天没动，用来触发停滞提醒。",
-        Some(team), Some(weekly), Some(1), Some(&timeutil::iso(moment + Duration::days(2))), Some(25), "open",
-        None, None, None, None, 0, None, None, None, None, None, &stamp,
-    )?;
-    insert_item(
-        &tx, "task", "补一页案例", "重要且快到点，但被推迟到几小时后，所以现在不弹。",
-        Some(delivery), Some(quote), Some(1), Some(&timeutil::iso(moment + Duration::minutes(10))), Some(25), "open",
-        None, None, None, None, 0, None, None, None, Some(&timeutil::iso(moment + Duration::hours(4))), None, &stamp,
-    )?;
-    insert_item(
-        &tx, "task", "临时加一张海报", "已经放弃，不应出现在今天或收集箱。",
-        Some(launch), Some(homepage), Some(0), None, Some(50), "dropped",
-        None, None, None, None, 0, None, None, None, None, None, &stamp,
-    )?;
-    insert_item(
-        &tx, "task", "上传终稿到网盘", "这条子任务已经做完。",
-        Some(launch), Some(assets), Some(1), None, Some(15), "done",
-        None, None, None, None, 0, None, None, None, None, Some(&stamp), &stamp,
-    )?;
-    insert_item(
-        &tx, "task", "对齐首付款节点", "和客户确认打款时间。",
-        Some(delivery), Some(payment), Some(1), Some(&timeutil::iso(moment + Duration::days(3))), Some(25), "open",
-        None, None, None, None, 0, None, None, None, None, None, &stamp,
-    )?;
-    insert_item(
-        &tx, "task", "验收项列一版", "先列内部版再给客户。",
-        Some(delivery), Some(handover), Some(1), Some(&timeutil::iso(moment + Duration::days(7))), Some(50), "open",
-        None, None, None, None, 0, None, None, None, None, None, &stamp,
-    )?;
-    insert_item(
-        &tx, "task", "联调报名提交通知", "提交后要能收到邮件。",
-        Some(launch), Some(signup), Some(1), Some(&timeutil::iso(moment + Duration::days(1))), Some(50), "doing",
-        None, None, None, None, 0, None, None, Some(&timeutil::iso(moment - Duration::minutes(40))), None, None, &stamp,
-    )?;
-    insert_item(
-        &tx, "task", "写满十个 FAQ", "优先写退款和兼容性。",
-        Some(launch), Some(faq), Some(0), None, Some(90), "open",
-        None, None, None, None, 0, None, None, None, None, None, &stamp,
-    )?;
-    insert_item(
-        &tx, "task", "改产品岗 JD", "补上协作方式那一段。",
-        Some(hiring), Some(jd), Some(1), Some(&timeutil::iso(moment + Duration::days(2))), Some(25), "doing",
-        None, None, None, None, 0, None, None, Some(&timeutil::iso(moment - Duration::hours(1))), None, None, &stamp,
-    )?;
-    insert_item(
-        &tx, "task", "约周三一面", "先约设计方向的两位。",
-        Some(hiring), Some(interview), Some(1), Some(&timeutil::iso(moment + Duration::days(1))), Some(25), "open",
-        None, None, None, None, 0, None, None, None, None, None, &stamp,
+        &tx,
+        "task",
+        "收集本周完成的三件事",
+        "子任务已经四天没动，用来触发停滞提醒。",
+        Some(team),
+        Some(weekly),
+        Some(1),
+        Some(&timeutil::iso(moment + Duration::days(2))),
+        Some(25),
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
     )?;
     insert_item(
-        &tx, "task", "定下周三个选题", "一条产品、一条客户、一条幕后。",
-        Some(content), Some(topics), Some(0), Some(&timeutil::iso(moment + Duration::days(2))), Some(25), "open",
-        None, None, None, None, 0, None, None, None, None, None, &stamp,
+        &tx,
+        "task",
+        "补一页案例",
+        "重要且快到点，但被推迟到几小时后，所以现在不弹。",
+        Some(delivery),
+        Some(quote),
+        Some(1),
+        Some(&timeutil::iso(moment + Duration::minutes(10))),
+        Some(25),
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        Some(&timeutil::iso(moment + Duration::hours(4))),
+        None,
+        &stamp,
     )?;
     insert_item(
-        &tx, "task", "写第一条短视频脚本", "控制在 45 秒内。",
-        Some(content), Some(script), Some(0), None, Some(50), "open",
-        None, None, None, None, 0, None, None, None, None, None, &stamp,
+        &tx,
+        "task",
+        "临时加一张海报",
+        "已经放弃，不应出现在今天或收集箱。",
+        Some(launch),
+        Some(homepage),
+        Some(0),
+        None,
+        Some(50),
+        "dropped",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
+    )?;
+    insert_item(
+        &tx,
+        "task",
+        "上传终稿到网盘",
+        "这条子任务已经做完。",
+        Some(launch),
+        Some(assets),
+        Some(1),
+        None,
+        Some(15),
+        "done",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        Some(&stamp),
+        &stamp,
+    )?;
+    insert_item(
+        &tx,
+        "task",
+        "对齐首付款节点",
+        "和客户确认打款时间。",
+        Some(delivery),
+        Some(payment),
+        Some(1),
+        Some(&timeutil::iso(moment + Duration::days(3))),
+        Some(25),
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
+    )?;
+    insert_item(
+        &tx,
+        "task",
+        "验收项列一版",
+        "先列内部版再给客户。",
+        Some(delivery),
+        Some(handover),
+        Some(1),
+        Some(&timeutil::iso(moment + Duration::days(7))),
+        Some(50),
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
+    )?;
+    insert_item(
+        &tx,
+        "task",
+        "联调报名提交通知",
+        "提交后要能收到邮件。",
+        Some(launch),
+        Some(signup),
+        Some(1),
+        Some(&timeutil::iso(moment + Duration::days(1))),
+        Some(50),
+        "doing",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        Some(&timeutil::iso(moment - Duration::minutes(40))),
+        None,
+        None,
+        &stamp,
+    )?;
+    insert_item(
+        &tx,
+        "task",
+        "写满十个 FAQ",
+        "优先写退款和兼容性。",
+        Some(launch),
+        Some(faq),
+        Some(0),
+        None,
+        Some(90),
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
+    )?;
+    insert_item(
+        &tx,
+        "task",
+        "改产品岗 JD",
+        "补上协作方式那一段。",
+        Some(hiring),
+        Some(jd),
+        Some(1),
+        Some(&timeutil::iso(moment + Duration::days(2))),
+        Some(25),
+        "doing",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        Some(&timeutil::iso(moment - Duration::hours(1))),
+        None,
+        None,
+        &stamp,
+    )?;
+    insert_item(
+        &tx,
+        "task",
+        "约周三一面",
+        "先约设计方向的两位。",
+        Some(hiring),
+        Some(interview),
+        Some(1),
+        Some(&timeutil::iso(moment + Duration::days(1))),
+        Some(25),
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
+    )?;
+    insert_item(
+        &tx,
+        "task",
+        "定下周三个选题",
+        "一条产品、一条客户、一条幕后。",
+        Some(content),
+        Some(topics),
+        Some(0),
+        Some(&timeutil::iso(moment + Duration::days(2))),
+        Some(25),
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
+    )?;
+    insert_item(
+        &tx,
+        "task",
+        "写第一条短视频脚本",
+        "控制在 45 秒内。",
+        Some(content),
+        Some(script),
+        Some(0),
+        None,
+        Some(50),
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
     )?;
     let urgent_faq = insert_item(
-        &tx, "task", "补退款说明到 FAQ", "客服今天还在问。",
-        Some(launch), Some(faq), Some(1), Some(&timeutil::iso(moment + Duration::hours(6))), Some(25), "open",
-        None, None, None, None, 0, None, None, None, None, None, &stamp,
+        &tx,
+        "task",
+        "补退款说明到 FAQ",
+        "客服今天还在问。",
+        Some(launch),
+        Some(faq),
+        Some(1),
+        Some(&timeutil::iso(moment + Duration::hours(6))),
+        Some(25),
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
     )?;
-    tx.execute("UPDATE items SET urgent = 1 WHERE id = ?1", params![urgent_faq])
-        .map_err(|err| err.to_string())?;
+    tx.execute(
+        "UPDATE items SET urgent = 1 WHERE id = ?1",
+        params![urgent_faq],
+    )
+    .map_err(|err| err.to_string())?;
 
     insert_item(
-        &tx, "waiting", "等客户确认报价口径", "",
-        Some(delivery), None, None, None, None, "open",
-        None, None, None, None, 0, Some("客户王敏"), Some(&timeutil::iso(moment - Duration::hours(2))), None, None, None, &stamp,
+        &tx,
+        "waiting",
+        "等客户确认报价口径",
+        "",
+        Some(delivery),
+        None,
+        None,
+        None,
+        None,
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        Some("客户王敏"),
+        Some(&timeutil::iso(moment - Duration::hours(2))),
+        None,
+        None,
+        None,
+        &stamp,
     )?;
     insert_item(
-        &tx, "waiting", "等设计交首页视觉", "",
-        Some(launch), None, None, None, None, "open",
-        None, None, None, None, 0, Some("设计组"), Some(&timeutil::iso(moment + Duration::days(1))), None, None, None, &stamp,
+        &tx,
+        "waiting",
+        "等设计交首页视觉",
+        "",
+        Some(launch),
+        None,
+        None,
+        None,
+        None,
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        Some("设计组"),
+        Some(&timeutil::iso(moment + Duration::days(1))),
+        None,
+        None,
+        None,
+        &stamp,
     )?;
     insert_item(
-        &tx, "waiting", "等法务回合同红线", "",
-        Some(delivery), None, None, None, None, "open",
-        None, None, None, None, 0, Some("法务李姐"), Some(&timeutil::iso(moment + Duration::hours(8))), None, None, None, &stamp,
+        &tx,
+        "waiting",
+        "等法务回合同红线",
+        "",
+        Some(delivery),
+        None,
+        None,
+        None,
+        None,
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        Some("法务李姐"),
+        Some(&timeutil::iso(moment + Duration::hours(8))),
+        None,
+        None,
+        None,
+        &stamp,
     )?;
     insert_item(
-        &tx, "waiting", "等候选人回一面时间", "",
-        Some(hiring), None, None, None, None, "open",
-        None, None, None, None, 0, Some("候选人阿陈"), Some(&timeutil::iso(moment + Duration::days(2))), None, None, None, &stamp,
+        &tx,
+        "waiting",
+        "等候选人回一面时间",
+        "",
+        Some(hiring),
+        None,
+        None,
+        None,
+        None,
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        Some("候选人阿陈"),
+        Some(&timeutil::iso(moment + Duration::days(2))),
+        None,
+        None,
+        None,
+        &stamp,
     )?;
     insert_item(
-        &tx, "waiting", "等财务确认开票信息", "",
-        Some(delivery), None, None, None, None, "open",
-        None, None, None, None, 0, Some("财务小周"), Some(&timeutil::iso(moment + Duration::days(3))), None, None, None, &stamp,
+        &tx,
+        "waiting",
+        "等财务确认开票信息",
+        "",
+        Some(delivery),
+        None,
+        None,
+        None,
+        None,
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        Some("财务小周"),
+        Some(&timeutil::iso(moment + Duration::days(3))),
+        None,
+        None,
+        None,
+        &stamp,
     )?;
     insert_item(
-        &tx, "waiting", "等渠道提供投放素材尺寸", "",
-        Some(content), None, None, None, None, "open",
-        None, None, None, None, 0, Some("渠道运营"), Some(&timeutil::iso(moment - Duration::hours(6))), None, None, None, &stamp,
+        &tx,
+        "waiting",
+        "等渠道提供投放素材尺寸",
+        "",
+        Some(content),
+        None,
+        None,
+        None,
+        None,
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        Some("渠道运营"),
+        Some(&timeutil::iso(moment - Duration::hours(6))),
+        None,
+        None,
+        None,
+        &stamp,
     )?;
 
-    insert_item(&tx, "todo", "客户说合同还要改一版，不知道归到哪条线", "未挂靠待办，可关联到合同盖章。", None, None, None, None, None, "open", None, None, None, None, 0, None, None, None, None, None, &stamp)?;
-    insert_item(&tx, "todo", "下周三之前把报价发出去", "未挂靠待办，有时间但还没变成任务。", None, None, None, None, None, "open", None, None, None, None, 0, None, None, None, None, None, &stamp)?;
-    insert_item(&tx, "todo", "有空问问设计稿什么时候能看", "可能整理成阻塞项。", None, None, None, None, None, "open", None, None, None, None, 0, None, None, None, None, None, &stamp)?;
-    insert_item(&tx, "todo", "记得备份本周会议录音", "未挂靠。", None, None, None, None, None, "open", None, None, None, None, 0, None, None, None, None, None, &stamp)?;
-    insert_item(&tx, "todo", "整理一页竞品截图", "未挂靠。", None, None, None, None, None, "open", None, None, None, None, 0, None, None, None, None, None, &stamp)?;
-    insert_item(&tx, "todo", "更新个人周报模板", "未挂靠。", None, None, None, None, None, "open", None, None, None, None, 0, None, None, None, None, None, &stamp)?;
     insert_item(
-        &tx, "todo", "报名页文案再过一遍", "挂在产品发布。",
-        Some(launch), None, None, None, None, "open",
-        None, None, None, None, 0, None, None, None, None, None, &stamp,
+        &tx,
+        "todo",
+        "客户说合同还要改一版，不知道归到哪条线",
+        "未挂靠待办，可关联到合同盖章。",
+        None,
+        None,
+        None,
+        None,
+        None,
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
     )?;
     insert_item(
-        &tx, "todo", "把合同扫描件放进共享盘", "挂在客户交付。",
-        Some(delivery), None, None, None, None, "open",
-        None, None, None, None, 0, None, None, None, None, None, &stamp,
+        &tx,
+        "todo",
+        "下周三之前把报价发出去",
+        "未挂靠待办，有时间但还没变成任务。",
+        None,
+        None,
+        None,
+        None,
+        None,
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
     )?;
     insert_item(
-        &tx, "todo", "列出本周可约的面试时段", "挂在招聘补位。",
-        Some(hiring), None, None, None, None, "open",
-        None, None, None, None, 0, None, None, None, None, None, &stamp,
+        &tx,
+        "todo",
+        "有空问问设计稿什么时候能看",
+        "可能整理成阻塞项。",
+        None,
+        None,
+        None,
+        None,
+        None,
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
+    )?;
+    insert_item(
+        &tx,
+        "todo",
+        "记得备份本周会议录音",
+        "未挂靠。",
+        None,
+        None,
+        None,
+        None,
+        None,
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
+    )?;
+    insert_item(
+        &tx,
+        "todo",
+        "整理一页竞品截图",
+        "未挂靠。",
+        None,
+        None,
+        None,
+        None,
+        None,
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
+    )?;
+    insert_item(
+        &tx,
+        "todo",
+        "更新个人周报模板",
+        "未挂靠。",
+        None,
+        None,
+        None,
+        None,
+        None,
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
+    )?;
+    insert_item(
+        &tx,
+        "todo",
+        "报名页文案再过一遍",
+        "挂在产品发布。",
+        Some(launch),
+        None,
+        None,
+        None,
+        None,
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
+    )?;
+    insert_item(
+        &tx,
+        "todo",
+        "把合同扫描件放进共享盘",
+        "挂在客户交付。",
+        Some(delivery),
+        None,
+        None,
+        None,
+        None,
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
+    )?;
+    insert_item(
+        &tx,
+        "todo",
+        "列出本周可约的面试时段",
+        "挂在招聘补位。",
+        Some(hiring),
+        None,
+        None,
+        None,
+        None,
+        "open",
+        None,
+        None,
+        None,
+        None,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &stamp,
     )?;
 
     for (sub_id, body, progress, percent, kind, hours_ago) in [
-        (quote, "对齐了第二轮修改点，还差价格页。", "doing", Some(40i64), "key", 30i64),
-        (quote, "客户口头认可结构，等书面确认。", "doing", Some(65), "key", 5),
-        (quote, "今天改了附页说明，准备再发一版。", "doing", Some(65), "work", 1),
-        (homepage, "主标题试了三版，先留短句。", "doing", Some(30), "key", 26),
+        (
+            quote,
+            "对齐了第二轮修改点，还差价格页。",
+            "doing",
+            Some(40i64),
+            "key",
+            30i64,
+        ),
+        (
+            quote,
+            "客户口头认可结构，等书面确认。",
+            "doing",
+            Some(65),
+            "key",
+            5,
+        ),
+        (
+            quote,
+            "今天改了附页说明，准备再发一版。",
+            "doing",
+            Some(65),
+            "work",
+            1,
+        ),
+        (
+            homepage,
+            "主标题试了三版，先留短句。",
+            "doing",
+            Some(30),
+            "key",
+            26,
+        ),
         (homepage, "补了价值主张段落。", "doing", Some(40), "work", 6),
-        (signup, "提交接口通了，通知邮件还在测。", "doing", Some(55), "key", 8),
-        (weekly, "先收了产品和交付两条进展。", "doing", Some(15), "work", 20),
-        (jd, "产品岗职责写完，设计岗还差协作方式。", "doing", Some(70), "key", 4),
-        (topics, "定了「发布前一周」系列选题。", "doing", Some(50), "key", 12),
+        (
+            signup,
+            "提交接口通了，通知邮件还在测。",
+            "doing",
+            Some(55),
+            "key",
+            8,
+        ),
+        (
+            weekly,
+            "先收了产品和交付两条进展。",
+            "doing",
+            Some(15),
+            "work",
+            20,
+        ),
+        (
+            jd,
+            "产品岗职责写完，设计岗还差协作方式。",
+            "doing",
+            Some(70),
+            "key",
+            4,
+        ),
+        (
+            topics,
+            "定了「发布前一周」系列选题。",
+            "doing",
+            Some(50),
+            "key",
+            12,
+        ),
     ] {
         tx.execute(
             "INSERT INTO work_logs (subproject_id, body, progress, progress_percent, kind, created_at)
@@ -2883,24 +4117,78 @@ pub fn seed_demo(conn: &Connection) -> Result<(), String> {
     let later_end = clock(210);
     let soft_start = clock(-20);
     let soft_end = clock(40);
-    let habits = insert_project(&tx, "日常习惯", "按时间窗出现的周期性义务", "active", &stamp)?;
+    let habits = insert_project(
+        &tx,
+        "日常习惯",
+        "按时间窗出现的周期性义务",
+        "active",
+        &stamp,
+    )?;
     let done_daily = insert_periodic(
-        &tx, habits, "晨间记录", every_day, Some("06:30"), Some("07:00"), Some(15), 0, &stamp,
+        &tx,
+        habits,
+        "晨间记录",
+        every_day,
+        Some("06:30"),
+        Some("07:00"),
+        Some(15),
+        0,
+        &stamp,
     )?;
     insert_periodic(
-        &tx, habits, "过宽限后可以打断的检查", every_day, Some(&grace_start), Some(&grace_end), Some(20), 1, &stamp,
+        &tx,
+        habits,
+        "过宽限后可以打断的检查",
+        every_day,
+        Some(&grace_start),
+        Some(&grace_end),
+        Some(20),
+        1,
+        &stamp,
     )?;
     insert_periodic(
-        &tx, habits, "过宽限但不打断的阅读", every_day, Some(&quiet_start), Some(&quiet_end), Some(15), 0, &stamp,
+        &tx,
+        habits,
+        "过宽限但不打断的阅读",
+        every_day,
+        Some(&quiet_start),
+        Some(&quiet_end),
+        Some(15),
+        0,
+        &stamp,
     )?;
     insert_periodic(
-        &tx, habits, "现在这个时间窗里的伸展", every_day, Some(&soft_start), Some(&soft_end), Some(20), 0, &stamp,
+        &tx,
+        habits,
+        "现在这个时间窗里的伸展",
+        every_day,
+        Some(&soft_start),
+        Some(&soft_end),
+        Some(20),
+        0,
+        &stamp,
     )?;
     insert_periodic(
-        &tx, habits, "稍晚才开始的复盘", every_day, Some(&later_start), Some(&later_end), Some(15), 0, &stamp,
+        &tx,
+        habits,
+        "稍晚才开始的复盘",
+        every_day,
+        Some(&later_start),
+        Some(&later_end),
+        Some(15),
+        0,
+        &stamp,
     )?;
     insert_periodic(
-        &tx, habits, "不是今天的站会", &not_today, Some("09:00"), Some("09:20"), Some(10), 1, &stamp,
+        &tx,
+        habits,
+        "不是今天的站会",
+        &not_today,
+        Some("09:00"),
+        Some("09:20"),
+        Some(10),
+        1,
+        &stamp,
     )?;
     tx.execute(
         "INSERT INTO daily_marks (item_id, day, state) VALUES (?1, ?2, 'done')",
@@ -2908,7 +4196,8 @@ pub fn seed_demo(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|err| err.to_string())?;
 
-    tx.execute("DELETE FROM today_slots WHERE day = ?1", params![day]).map_err(|err| err.to_string())?;
+    tx.execute("DELETE FROM today_slots WHERE day = ?1", params![day])
+        .map_err(|err| err.to_string())?;
     for (position, item_id) in [(1, quote_task), (2, legal_task), (3, copy_task)] {
         tx.execute(
             "INSERT INTO today_slots (day, position, item_id) VALUES (?1, ?2, ?3)",
@@ -2960,6 +4249,8 @@ pub fn clear_user_data(conn: &Connection) -> Result<(), String> {
         DELETE FROM work_logs;
         DELETE FROM idea_tags;
         DELETE FROM subproject_attachments;
+        DELETE FROM quota_days;
+        DELETE FROM quota_configs;
         DELETE FROM reminder_state;
         DELETE FROM items;
         DELETE FROM subprojects;
@@ -3083,7 +4374,11 @@ fn work_item_reachable(conn: &Connection, item: &Item) -> Result<bool, String> {
         )
         .optional()
         .map_err(|err| err.to_string())?;
-    if project_open.as_deref().map(|status| status == "archived").unwrap_or(true) {
+    if project_open
+        .as_deref()
+        .map(|status| status == "archived")
+        .unwrap_or(true)
+    {
         return Ok(false);
     }
     if item.kind == "daily" && item.subproject_id.is_none() {
@@ -3091,7 +4386,11 @@ fn work_item_reachable(conn: &Connection, item: &Item) -> Result<bool, String> {
     }
     if let Some(sub_id) = item.subproject_id {
         let found: Option<i64> = conn
-            .query_row("SELECT id FROM subprojects WHERE id = ?1", params![sub_id], |row| row.get(0))
+            .query_row(
+                "SELECT id FROM subprojects WHERE id = ?1",
+                params![sub_id],
+                |row| row.get(0),
+            )
             .optional()
             .map_err(|err| err.to_string())?;
         if found.is_none() {
@@ -3106,8 +4405,11 @@ pub fn work_items(conn: &Connection) -> Result<Vec<Item>, String> {
         "{ITEM_SELECT} WHERE i.kind IN ('task','daily','waiting') AND i.status IN ('open','doing') AND NOT ({ORPHAN_WORK_ITEM}) AND NOT ({SHELVED_WORK_ITEM}) AND NOT ({INACTIVE_REMINDER_PARENT}) ORDER BY i.id DESC"
     );
     let mut stmt = conn.prepare(&sql).map_err(|err| err.to_string())?;
-    let rows = stmt.query_map([], map_item).map_err(|err| err.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|err| err.to_string())
+    let rows = stmt
+        .query_map([], map_item)
+        .map_err(|err| err.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|err| err.to_string())
 }
 
 pub fn lexical_match(conn: &Connection, text: &str) -> Result<Option<Item>, String> {
@@ -3125,7 +4427,11 @@ pub fn lexical_match(conn: &Connection, text: &str) -> Result<Option<Item>, Stri
         } else {
             let shared = title.chars().filter(|ch| needle.contains(*ch)).count();
             let need = title.chars().count().max(1);
-            if shared >= 2 && shared * 2 >= need { 50 } else { 0 }
+            if shared >= 2 && shared * 2 >= need {
+                50
+            } else {
+                0
+            }
         };
         if score >= 50 && best.as_ref().map(|found| score > found.0).unwrap_or(true) {
             best = Some((score, item));
@@ -3137,8 +4443,13 @@ pub fn lexical_match(conn: &Connection, text: &str) -> Result<Option<Item>, Stri
 pub fn current_work(conn: &Connection, item: &Item) -> Result<CurrentWork, String> {
     let moment = now();
     let due_at = item.due_at.as_deref().and_then(parse_stored);
-    let remaining_min = match (item.estimate_min, item.started_at.as_deref().and_then(parse_stored)) {
-        (Some(estimate), Some(started)) => Some((estimate - (moment - started).num_minutes()).max(0)),
+    let remaining_min = match (
+        item.estimate_min,
+        item.started_at.as_deref().and_then(parse_stored),
+    ) {
+        (Some(estimate), Some(started)) => {
+            Some((estimate - (moment - started).num_minutes()).max(0))
+        }
         (Some(estimate), None) => Some(estimate),
         _ => None,
     };
@@ -3155,7 +4466,9 @@ pub fn current_work(conn: &Connection, item: &Item) -> Result<CurrentWork, Strin
     let must_now = item.kind == "task"
         && item.important == Some(true)
         && (item.urgent == Some(true)
-            || due_at.map(|due| due <= moment + Duration::minutes(30)).unwrap_or(false));
+            || due_at
+                .map(|due| due <= moment + Duration::minutes(30))
+                .unwrap_or(false));
     Ok(CurrentWork {
         important: item.kind == "task" && item.important == Some(true),
         must_now,
@@ -3169,7 +4482,9 @@ pub fn rule_suggestions(conn: &Connection) -> Result<Vec<Suggested>, String> {
     let moment = now();
     let mut tasks = list_items(conn, Some("task"))?
         .into_iter()
-        .filter(|item| item.important == Some(true) && matches!(item.status.as_str(), "open" | "doing"))
+        .filter(|item| {
+            item.important == Some(true) && matches!(item.status.as_str(), "open" | "doing")
+        })
         .collect::<Vec<_>>();
     tasks.sort_by_key(|item| suggestion_rank(item, moment));
     tasks.truncate(3);
@@ -3284,7 +4599,9 @@ pub fn resolve_stall(conn: &Connection, action: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn active_subprojects_for_scan(conn: &Connection) -> Result<Vec<(i64, String, String, Option<String>)>, String> {
+pub fn active_subprojects_for_scan(
+    conn: &Connection,
+) -> Result<Vec<(i64, String, String, Option<String>)>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT s.id, s.name, s.last_touched_at, s.stall_snooze_until
@@ -3296,9 +4613,12 @@ pub fn active_subprojects_for_scan(conn: &Connection) -> Result<Vec<(i64, String
         )
         .map_err(|err| err.to_string())?;
     let rows = stmt
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
         .map_err(|err| err.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|err| err.to_string())
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|err| err.to_string())
 }
 
 pub fn daily_done_today(conn: &Connection, item_id: i64, day: &str) -> Result<bool, String> {
@@ -3333,7 +4653,11 @@ struct PreparedDraft {
     follow_up_at: Option<String>,
 }
 
-fn prepare_draft(conn: &Connection, draft: &ItemDraft, title: &str) -> Result<PreparedDraft, String> {
+fn prepare_draft(
+    conn: &Connection,
+    draft: &ItemDraft,
+    title: &str,
+) -> Result<PreparedDraft, String> {
     let notes = draft.notes.trim().to_string();
     match draft.kind.as_str() {
         "task" => {
@@ -3379,7 +4703,12 @@ fn prepare_draft(conn: &Connection, draft: &ItemDraft, title: &str) -> Result<Pr
                 }
             };
             let due_at = normalize_optional(draft.due_at.as_deref())?;
-            let follow_up_at = match draft.follow_up_at.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+            let follow_up_at = match draft
+                .follow_up_at
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
                 Some(value) => Some(timeutil::parse_user_time(value)?),
                 None => None,
             };
@@ -3439,7 +4768,11 @@ fn prepare_draft(conn: &Connection, draft: &ItemDraft, title: &str) -> Result<Pr
 
 fn activate_subproject(conn: &Connection, id: i64) -> Result<(), String> {
     let status: String = conn
-        .query_row("SELECT status FROM subprojects WHERE id = ?1", params![id], |row| row.get(0))
+        .query_row(
+            "SELECT status FROM subprojects WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
         .map_err(|_| "找不到这个子任务".to_string())?;
     if status == "active" {
         return Ok(());
@@ -3512,7 +4845,7 @@ fn default_subproject_modules(kind: &str) -> Vec<String> {
 
 fn allowed_subproject_module(kind: &str, module: &str) -> bool {
     match module {
-        "ideas" | "todos" | "notes" | "attachments" | "retrospect" => true,
+        "ideas" | "todos" | "notes" | "attachments" | "retrospect" | "daily_quota" => true,
         "progress" | "key_progress" => kind != "periodic",
         _ => false,
     }
@@ -3538,7 +4871,11 @@ fn normalize_subproject_modules(kind: &str, raw: Option<&str>) -> Vec<String> {
     out
 }
 
-pub fn set_subproject_modules(conn: &Connection, id: i64, modules: &[String]) -> Result<Subproject, String> {
+pub fn set_subproject_modules(
+    conn: &Connection,
+    id: i64,
+    modules: &[String],
+) -> Result<Subproject, String> {
     let current = get_subproject(conn, id)?;
     let cleaned = normalize_subproject_modules(
         &current.kind,
@@ -3577,7 +4914,11 @@ pub fn set_subproject_notes(conn: &Connection, id: i64, notes: &str) -> Result<S
     get_subproject(conn, id)
 }
 
-pub fn set_subproject_retrospect(conn: &Connection, id: i64, retrospect: &str) -> Result<Subproject, String> {
+pub fn set_subproject_retrospect(
+    conn: &Connection,
+    id: i64,
+    retrospect: &str,
+) -> Result<Subproject, String> {
     let stamp = timeutil::now_iso();
     let changed = conn
         .execute(
@@ -3591,6 +4932,183 @@ pub fn set_subproject_retrospect(conn: &Connection, id: i64, retrospect: &str) -
     get_subproject(conn, id)
 }
 
+const QUOTA_HISTORY_DAYS: i64 = 3;
+const QUOTA_TARGET_DEFAULT: i64 = 8;
+const QUOTA_TARGET_MAX: i64 = 99;
+const QUOTA_COUNT_MAX: i64 = 999;
+
+fn clamp_quota_target(target: i64) -> i64 {
+    target.clamp(1, QUOTA_TARGET_MAX)
+}
+
+fn clamp_quota_count(count: i64) -> i64 {
+    count.clamp(0, QUOTA_COUNT_MAX)
+}
+
+fn ensure_quota_config(conn: &Connection, subproject_id: i64) -> Result<(i64, String), String> {
+    let _ = get_subproject(conn, subproject_id)?;
+    let existing: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT target, unit FROM quota_configs WHERE subproject_id = ?1",
+            params![subproject_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|err| err.to_string())?;
+    if let Some((target, unit)) = existing {
+        return Ok((clamp_quota_target(target), unit));
+    }
+    let stamp = timeutil::now_iso();
+    conn.execute(
+        "INSERT INTO quota_configs (subproject_id, target, unit, updated_at) VALUES (?1, ?2, '', ?3)",
+        params![subproject_id, QUOTA_TARGET_DEFAULT, stamp],
+    )
+    .map_err(|err| err.to_string())?;
+    Ok((QUOTA_TARGET_DEFAULT, String::new()))
+}
+
+fn quota_day_count(conn: &Connection, subproject_id: i64, day: &str) -> Result<i64, String> {
+    conn.query_row(
+        "SELECT count FROM quota_days WHERE subproject_id = ?1 AND day = ?2",
+        params![subproject_id, day],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|err| err.to_string())
+    .map(|value| value.unwrap_or(0))
+}
+
+fn build_quota_history(
+    conn: &Connection,
+    subproject_id: i64,
+    today: &str,
+) -> Result<Vec<QuotaDay>, String> {
+    let today_date =
+        chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d").map_err(|_| "日期无效".to_string())?;
+    let start = today_date - Duration::days(QUOTA_HISTORY_DAYS - 1);
+    let mut counts = std::collections::HashMap::<String, i64>::new();
+    let mut stmt = conn
+        .prepare(
+            "SELECT day, count FROM quota_days
+             WHERE subproject_id = ?1 AND day >= ?2 AND day <= ?3",
+        )
+        .map_err(|err| err.to_string())?;
+    let rows = stmt
+        .query_map(
+            params![subproject_id, start.format("%Y-%m-%d").to_string(), today],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .map_err(|err| err.to_string())?;
+    for row in rows {
+        let (day, count) = row.map_err(|err| err.to_string())?;
+        counts.insert(day, count);
+    }
+    let mut history = Vec::with_capacity(QUOTA_HISTORY_DAYS as usize);
+    let mut cursor = start;
+    while cursor <= today_date {
+        let day = cursor.format("%Y-%m-%d").to_string();
+        history.push(QuotaDay {
+            count: *counts.get(&day).unwrap_or(&0),
+            day: day.clone(),
+        });
+        cursor += Duration::days(1);
+    }
+    Ok(history)
+}
+
+pub fn get_quota(conn: &Connection, subproject_id: i64) -> Result<QuotaView, String> {
+    let (target, unit) = ensure_quota_config(conn, subproject_id)?;
+    let today = timeutil::today_key(now());
+    let today_count = quota_day_count(conn, subproject_id, &today)?;
+    let history = build_quota_history(conn, subproject_id, &today)?;
+    Ok(QuotaView {
+        subproject_id,
+        target,
+        unit,
+        today,
+        today_count,
+        history,
+    })
+}
+
+/// All recorded quota days for a subtask, newest first (skips empty days).
+pub fn list_quota_days(conn: &Connection, subproject_id: i64) -> Result<Vec<QuotaDay>, String> {
+    let _ = get_subproject(conn, subproject_id)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT day, count FROM quota_days
+             WHERE subproject_id = ?1 AND count > 0
+             ORDER BY day DESC",
+        )
+        .map_err(|err| err.to_string())?;
+    let rows = stmt
+        .query_map(params![subproject_id], |row| {
+            Ok(QuotaDay {
+                day: row.get(0)?,
+                count: row.get(1)?,
+            })
+        })
+        .map_err(|err| err.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|err| err.to_string())
+}
+
+pub fn set_quota_config(
+    conn: &Connection,
+    subproject_id: i64,
+    target: i64,
+    unit: &str,
+) -> Result<QuotaView, String> {
+    let _ = get_subproject(conn, subproject_id)?;
+    let target = clamp_quota_target(target);
+    let unit = unit.trim();
+    if unit.chars().count() > 8 {
+        return Err("单位太长了，最多 8 个字".into());
+    }
+    let stamp = timeutil::now_iso();
+    conn.execute(
+        "INSERT INTO quota_configs (subproject_id, target, unit, updated_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(subproject_id) DO UPDATE SET target = excluded.target, unit = excluded.unit, updated_at = excluded.updated_at",
+        params![subproject_id, target, unit, stamp],
+    )
+    .map_err(|err| err.to_string())?;
+    get_quota(conn, subproject_id)
+}
+
+pub fn set_quota_day_count(
+    conn: &Connection,
+    subproject_id: i64,
+    day: &str,
+    count: i64,
+) -> Result<QuotaView, String> {
+    let _ = ensure_quota_config(conn, subproject_id)?;
+    let day = day.trim();
+    if chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_err() {
+        return Err("日期无效".into());
+    }
+    let count = clamp_quota_count(count);
+    let stamp = timeutil::now_iso();
+    let sub_client = sync_client_id(conn, "subprojects", subproject_id)?;
+    let day_client = format!("quota_day:{sub_client}:{day}");
+    if count == 0 {
+        sync_record_tombstone(conn, "quota_days", &day_client, &stamp)?;
+        conn.execute(
+            "DELETE FROM quota_days WHERE subproject_id = ?1 AND day = ?2",
+            params![subproject_id, day],
+        )
+        .map_err(|err| err.to_string())?;
+    } else {
+        sync_clear_tombstone(conn, "quota_days", &day_client)?;
+        conn.execute(
+            "INSERT INTO quota_days (subproject_id, day, count, updated_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(subproject_id, day) DO UPDATE SET count = excluded.count, updated_at = excluded.updated_at",
+            params![subproject_id, day, count, stamp],
+        )
+        .map_err(|err| err.to_string())?;
+    }
+    get_quota(conn, subproject_id)
+}
+
 fn map_attachment(row: &rusqlite::Row<'_>) -> rusqlite::Result<SubprojectAttachment> {
     Ok(SubprojectAttachment {
         id: row.get(0)?,
@@ -3601,7 +5119,10 @@ fn map_attachment(row: &rusqlite::Row<'_>) -> rusqlite::Result<SubprojectAttachm
     })
 }
 
-pub fn list_subproject_attachments(conn: &Connection, subproject_id: i64) -> Result<Vec<SubprojectAttachment>, String> {
+pub fn list_subproject_attachments(
+    conn: &Connection,
+    subproject_id: i64,
+) -> Result<Vec<SubprojectAttachment>, String> {
     let _ = get_subproject(conn, subproject_id)?;
     let mut stmt = conn
         .prepare(
@@ -3614,7 +5135,8 @@ pub fn list_subproject_attachments(conn: &Connection, subproject_id: i64) -> Res
     let rows = stmt
         .query_map(params![subproject_id], map_attachment)
         .map_err(|err| err.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|err| err.to_string())
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|err| err.to_string())
 }
 
 pub fn add_subproject_attachment(
@@ -3647,12 +5169,17 @@ pub fn add_subproject_attachment(
 }
 
 pub fn delete_subproject_attachment(conn: &Connection, id: i64) -> Result<(), String> {
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     let stamp = timeutil::now_iso();
     sync_tombstone_existing(&tx, "subproject_attachments", id, &stamp)?;
     sync_unbind_local(&tx, "subproject_attachments", id)?;
     let changed = tx
-        .execute("DELETE FROM subproject_attachments WHERE id = ?1", params![id])
+        .execute(
+            "DELETE FROM subproject_attachments WHERE id = ?1",
+            params![id],
+        )
         .map_err(|err| err.to_string())?;
     if changed != 1 {
         return Err("找不到这个附件".into());
@@ -3661,7 +5188,10 @@ pub fn delete_subproject_attachment(conn: &Connection, id: i64) -> Result<(), St
     Ok(())
 }
 
-pub fn get_subproject_attachment(conn: &Connection, id: i64) -> Result<SubprojectAttachment, String> {
+pub fn get_subproject_attachment(
+    conn: &Connection,
+    id: i64,
+) -> Result<SubprojectAttachment, String> {
     conn.query_row(
         "SELECT id, subproject_id, title, target, created_at FROM subproject_attachments WHERE id = ?1",
         params![id],
@@ -3713,7 +5243,11 @@ fn map_subproject(row: &rusqlite::Row<'_>) -> rusqlite::Result<Subproject> {
     })
 }
 
-pub fn reorder_subprojects(conn: &Connection, project_id: i64, ordered_ids: &[i64]) -> Result<(), String> {
+pub fn reorder_subprojects(
+    conn: &Connection,
+    project_id: i64,
+    ordered_ids: &[i64],
+) -> Result<(), String> {
     if ordered_ids.is_empty() {
         return Ok(());
     }
@@ -3725,7 +5259,8 @@ pub fn reorder_subprojects(conn: &Connection, project_id: i64, ordered_ids: &[i6
         let rows = stmt
             .query_map(params![project_id], |row| row.get(0))
             .map_err(|err| err.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|err| err.to_string())?
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())?
     };
     if existing.len() != ordered_ids.len() {
         return Err("子任务列表已变化，请刷新后再排".into());
@@ -3737,7 +5272,9 @@ pub fn reorder_subprojects(conn: &Connection, project_id: i64, ordered_ids: &[i6
     if seen != incoming {
         return Err("只能调整当前大项目下的子任务顺序".into());
     }
-    let tx = conn.unchecked_transaction().map_err(|err| err.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
     let stamp = timeutil::now_iso();
     for (index, id) in ordered_ids.iter().enumerate() {
         tx.execute(
@@ -3808,14 +5345,28 @@ fn quadrant_label(important: Option<bool>, urgent: Option<bool>) -> Option<Strin
     )
 }
 
-fn daily_state(conn: &Connection, id: i64, day: &str, item: &Item, moment: chrono::DateTime<chrono::Local>) -> Result<String, String> {
+fn daily_state(
+    conn: &Connection,
+    id: i64,
+    day: &str,
+    item: &Item,
+    moment: chrono::DateTime<chrono::Local>,
+) -> Result<String, String> {
     if daily_done_today(conn, id, day)? {
         return Ok("done".into());
     }
-    let Some(start) = item.window_start.as_deref().and_then(|value| timeutil::at_clock(moment.date_naive(), value)) else {
+    let Some(start) = item
+        .window_start
+        .as_deref()
+        .and_then(|value| timeutil::at_clock(moment.date_naive(), value))
+    else {
         return Ok("pending".into());
     };
-    let Some(end) = item.window_end.as_deref().and_then(|value| timeutil::at_clock(moment.date_naive(), value)) else {
+    let Some(end) = item
+        .window_end
+        .as_deref()
+        .and_then(|value| timeutil::at_clock(moment.date_naive(), value))
+    else {
         return Ok("pending".into());
     };
     let grace_end = end + Duration::minutes(item.grace_min.unwrap_or(0));
@@ -3849,7 +5400,6 @@ fn suggestion_reason(item: &Item, moment: chrono::DateTime<chrono::Local>) -> St
     }
 }
 
-
 fn normalize_optional(value: Option<&str>) -> Result<Option<String>, String> {
     match value.map(str::trim).filter(|value| !value.is_empty()) {
         Some(value) => Ok(Some(timeutil::parse_user_time(value)?)),
@@ -3862,7 +5412,11 @@ fn bool_int(value: bool) -> i64 {
 }
 
 fn normalize(value: &str) -> String {
-    value.chars().filter(|ch| !ch.is_whitespace()).collect::<String>().to_lowercase()
+    value
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect::<String>()
+        .to_lowercase()
 }
 
 #[cfg(test)]
@@ -3891,7 +5445,11 @@ mod tests {
             .unwrap();
         }
         let active: i64 = conn
-            .query_row("SELECT COUNT(*) FROM projects WHERE status = 'active'", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM projects WHERE status = 'active'",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(active, 4);
     }
@@ -3936,10 +5494,18 @@ mod tests {
         let described = update_subproject(&conn, sub.id, "报价", "客户书面确认后发出").unwrap();
         assert_eq!(described.description, "客户书面确认后发出");
         let dated = set_subproject_due(&conn, sub.id, Some("2099-12-31T18:00")).unwrap();
-        assert!(dated.due_at.as_deref().unwrap_or("").starts_with("2099-12-31T18:00"));
+        assert!(
+            dated
+                .due_at
+                .as_deref()
+                .unwrap_or("")
+                .starts_with("2099-12-31T18:00")
+        );
         let cleared = set_subproject_due(&conn, sub.id, None).unwrap();
         assert!(cleared.due_at.is_none());
-        let moved = set_subproject_progress(&conn, sub.id, "doing", Some(75), Some("  改完第三版报价  ")).unwrap();
+        let moved =
+            set_subproject_progress(&conn, sub.id, "doing", Some(75), Some("  改完第三版报价  "))
+                .unwrap();
         assert_eq!(moved.progress_percent, Some(75));
         assert_eq!(moved.status, "active");
         let logs = list_work_logs(&conn, Some(project.id)).unwrap();
@@ -4011,7 +5577,11 @@ mod tests {
         )
         .unwrap();
         let item_id: i64 = conn
-            .query_row("SELECT id FROM items WHERE subproject_id = ?1", [sub.id], |row| row.get(0))
+            .query_row(
+                "SELECT id FROM items WHERE subproject_id = ?1",
+                [sub.id],
+                |row| row.get(0),
+            )
             .unwrap();
         conn.execute(
             "INSERT INTO today_slots (day, position, item_id) VALUES ('2026-11-01', 1, ?1)",
@@ -4020,15 +5590,31 @@ mod tests {
         .unwrap();
         delete_subproject(&conn, sub.id).unwrap();
         let remaining: i64 = conn
-            .query_row("SELECT COUNT(*) FROM projects WHERE id = ?1", [project.id], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM projects WHERE id = ?1",
+                [project.id],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(remaining, 1);
-        assert!(delete_subproject(&conn, sub.id).unwrap_err().contains("找不到"));
+        assert!(
+            delete_subproject(&conn, sub.id)
+                .unwrap_err()
+                .contains("找不到")
+        );
         delete_project(&conn, project.id).unwrap();
-        let projects: i64 = conn.query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0)).unwrap();
-        let subs: i64 = conn.query_row("SELECT COUNT(*) FROM subprojects", [], |row| row.get(0)).unwrap();
-        let items: i64 = conn.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0)).unwrap();
-        let slots: i64 = conn.query_row("SELECT COUNT(*) FROM today_slots", [], |row| row.get(0)).unwrap();
+        let projects: i64 = conn
+            .query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0))
+            .unwrap();
+        let subs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM subprojects", [], |row| row.get(0))
+            .unwrap();
+        let items: i64 = conn
+            .query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))
+            .unwrap();
+        let slots: i64 = conn
+            .query_row("SELECT COUNT(*) FROM today_slots", [], |row| row.get(0))
+            .unwrap();
         assert_eq!((projects, subs, items, slots), (0, 0, 0, 0));
     }
 
@@ -4037,31 +5623,74 @@ mod tests {
         let conn = memory();
         seed_demo(&conn).unwrap();
         seed_demo(&conn).unwrap();
-        let active_projects: i64 = conn.query_row("SELECT COUNT(*) FROM projects WHERE status = 'active'", [], |row| row.get(0)).unwrap();
-        let active_subs: i64 = conn.query_row("SELECT COUNT(*) FROM subprojects WHERE status = 'active'", [], |row| row.get(0)).unwrap();
+        let active_projects: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM projects WHERE status = 'active'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let active_subs: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM subprojects WHERE status = 'active'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         let loose_todos: i64 = conn.query_row(
             "SELECT COUNT(*) FROM items WHERE kind = 'todo' AND status = 'open' AND project_id IS NULL AND subproject_id IS NULL",
             [],
             |row| row.get(0),
         ).unwrap();
-        let waiting: i64 = conn.query_row("SELECT COUNT(*) FROM items WHERE kind = 'waiting' AND status = 'open'", [], |row| row.get(0)).unwrap();
-        let dailies: i64 = conn.query_row("SELECT COUNT(*) FROM items WHERE kind = 'daily'", [], |row| row.get(0)).unwrap();
-        let slots: i64 = conn.query_row("SELECT COUNT(*) FROM today_slots", [], |row| row.get(0)).unwrap();
-        let logs: i64 = conn.query_row("SELECT COUNT(*) FROM activity_logs WHERE match_source = 'ai'", [], |row| row.get(0)).unwrap();
+        let waiting: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM items WHERE kind = 'waiting' AND status = 'open'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let dailies: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM items WHERE kind = 'daily'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let slots: i64 = conn
+            .query_row("SELECT COUNT(*) FROM today_slots", [], |row| row.get(0))
+            .unwrap();
+        let logs: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM activity_logs WHERE match_source = 'ai'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert!(active_projects >= 6);
         assert!(active_subs >= 18);
         assert!(loose_todos >= 6);
         assert!(waiting >= 6);
         assert!(dailies >= 6);
         let orphan_dailies: i64 = conn
-            .query_row("SELECT COUNT(*) FROM items WHERE kind = 'daily' AND subproject_id IS NULL", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM items WHERE kind = 'daily' AND subproject_id IS NULL",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(orphan_dailies, 0);
         assert_eq!(slots, 3);
         assert_eq!(logs, 2);
-        assert_eq!(get_setting(&conn, "ai_model").unwrap().as_deref(), Some("openai/gpt-4o-mini"));
-        let work_logs: i64 = conn.query_row("SELECT COUNT(*) FROM work_logs", [], |row| row.get(0)).unwrap();
-        let ideas: i64 = conn.query_row("SELECT COUNT(*) FROM idea_tags", [], |row| row.get(0)).unwrap();
+        assert_eq!(
+            get_setting(&conn, "ai_model").unwrap().as_deref(),
+            Some("openai/gpt-4o-mini")
+        );
+        let work_logs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM work_logs", [], |row| row.get(0))
+            .unwrap();
+        let ideas: i64 = conn
+            .query_row("SELECT COUNT(*) FROM idea_tags", [], |row| row.get(0))
+            .unwrap();
         assert!(work_logs >= 8);
         assert!(ideas >= 5);
     }
@@ -4076,13 +5705,22 @@ mod tests {
         )
         .unwrap();
         load_demo(&conn).unwrap();
-        let projects: i64 = conn.query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0)).unwrap();
+        let projects: i64 = conn
+            .query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0))
+            .unwrap();
         let temps: i64 = conn
-            .query_row("SELECT COUNT(*) FROM projects WHERE name = '临时'", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM projects WHERE name = '临时'",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(temps, 0);
         assert!(projects >= 6);
-        assert_eq!(get_setting(&conn, "demo_seeded").unwrap().as_deref(), Some("1"));
+        assert_eq!(
+            get_setting(&conn, "demo_seeded").unwrap().as_deref(),
+            Some("1")
+        );
     }
 
     #[test]
@@ -4150,15 +5788,34 @@ mod tests {
         let done = set_todo_done(&conn, attached.id, true).unwrap();
         assert_eq!(done.status, "done");
         let board = today_board(&conn).unwrap();
-        assert!(board.todos.iter().any(|item| item.id == attached.id && item.status == "done"));
-        assert!(board.todos.iter().any(|item| item.id == loose.id && item.status == "open"));
-        assert!(set_today(&conn, &[attached.id]).unwrap_err().contains("今日三件"));
+        assert!(
+            board
+                .todos
+                .iter()
+                .any(|item| item.id == attached.id && item.status == "done")
+        );
+        assert!(
+            board
+                .todos
+                .iter()
+                .any(|item| item.id == loose.id && item.status == "open")
+        );
+        assert!(
+            set_today(&conn, &[attached.id])
+                .unwrap_err()
+                .contains("今日三件")
+        );
 
         let reopened = set_todo_done(&conn, attached.id, false).unwrap();
         assert_eq!(reopened.status, "open");
         set_today(&conn, &[reopened.id]).unwrap();
         let focus = today_board(&conn).unwrap();
-        assert!(focus.slots.iter().any(|item| item.id == reopened.id && item.kind == "todo"));
+        assert!(
+            focus
+                .slots
+                .iter()
+                .any(|item| item.id == reopened.id && item.kind == "todo")
+        );
         let scheduled = save_item(
             &conn,
             &ItemDraft {
@@ -4182,8 +5839,20 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(scheduled.due_at.as_deref().unwrap_or("").starts_with("2099-12-31T18:00"));
-        assert!(scheduled.follow_up_at.as_deref().unwrap_or("").starts_with("2099-12-30T09:00"));
+        assert!(
+            scheduled
+                .due_at
+                .as_deref()
+                .unwrap_or("")
+                .starts_with("2099-12-31T18:00")
+        );
+        assert!(
+            scheduled
+                .follow_up_at
+                .as_deref()
+                .unwrap_or("")
+                .starts_with("2099-12-30T09:00")
+        );
         let inbox = capture_inbox(&conn, "还要想清楚").unwrap();
         assert_eq!(inbox.kind, "inbox");
         assert_eq!(inbox.status, "inbox");

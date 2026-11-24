@@ -40,7 +40,7 @@ export type Subproject = {
   progressPercent: number | null;
   quadrant: string | null;
   sortOrder: number;
-  /** Visible detail modules: progress / key_progress / ideas / todos / notes / attachments / retrospect */
+  /** Visible detail modules: progress / key_progress / ideas / todos / notes / attachments / retrospect / daily_quota */
   modules: string[];
   notes: string;
   retrospect: string;
@@ -53,7 +53,22 @@ export type SubprojectModuleId =
   | "todos"
   | "notes"
   | "attachments"
-  | "retrospect";
+  | "retrospect"
+  | "daily_quota";
+
+export type QuotaDay = {
+  day: string;
+  count: number;
+};
+
+export type QuotaView = {
+  subprojectId: number;
+  target: number;
+  unit: string;
+  today: string;
+  todayCount: number;
+  history: QuotaDay[];
+};
 
 export type SubprojectAttachment = {
   id: number;

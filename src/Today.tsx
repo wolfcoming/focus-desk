@@ -406,17 +406,40 @@ export function Today({
         <Empty text={mobile ? "今天没有日常。去项目里建周期性子任务。" : "今天没有周期性日常。去项目里建「周期性子任务」即可出现。"} />
       )}
       <div className="list">
-        {board?.dailies.map(({ item, state }) => (
-          <article className="row" key={item.id}>
-            <div>
-              <h3>{item.title}</h3>
-              <div className="meta">{item.windowStart}–{item.windowEnd} · {dailyState[state] ?? state}</div>
-            </div>
-            {state !== "done" && (
-              <button type="button" onClick={() => void run(() => api.completeItem(item.id))}>做完了</button>
-            )}
-          </article>
-        ))}
+        {board?.dailies.map(({ item, state }) => {
+          const canOpen = item.projectId != null || item.subprojectId != null;
+          return (
+            <article
+              className={canOpen ? "row row-openable" : "row"}
+              key={item.id}
+              onClick={canOpen ? () => openItem(item) : undefined}
+              onKeyDown={canOpen ? (event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  openItem(item);
+                }
+              } : undefined}
+              role={canOpen ? "button" : undefined}
+              tabIndex={canOpen ? 0 : undefined}
+            >
+              <div>
+                <h3>{item.title}</h3>
+                <div className="meta">{item.windowStart}–{item.windowEnd} · {dailyState[state] ?? state}</div>
+              </div>
+              {state !== "done" && (
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void run(() => api.completeItem(item.id));
+                  }}
+                >
+                  做完了
+                </button>
+              )}
+            </article>
+          );
+        })}
       </div>
 
       <div className="today-section-divider" role="separator" aria-hidden />

@@ -3,7 +3,7 @@ use std::path::Path;
 use chrono::Duration;
 
 use crate::db::{self, Item, ReminderView};
-use crate::judge::{priority, InterruptClass};
+use crate::judge::{InterruptClass, priority};
 use crate::timeutil::{self, now, parse_stored};
 
 struct Candidate {
@@ -91,9 +91,7 @@ pub fn scan_conn(conn: &rusqlite::Connection) -> Result<ScanOutcome, String> {
     }
 
     if let Some(active) = &active {
-        if !candidate_matches(best.as_ref(), active)
-            && !reminder_still_eligible(conn, active)?
-        {
+        if !candidate_matches(best.as_ref(), active) && !reminder_still_eligible(conn, active)? {
             db::clear_reminder(conn)?;
         }
     }
@@ -141,7 +139,10 @@ fn reminder_still_eligible(
 ) -> Result<bool, String> {
     let moment = now();
     if let Some(item_id) = reminder.item_id {
-        let Some(item) = db::work_items(conn)?.into_iter().find(|item| item.id == item_id) else {
+        let Some(item) = db::work_items(conn)?
+            .into_iter()
+            .find(|item| item.id == item_id)
+        else {
             return Ok(false);
         };
         return Ok(classify_item(conn, &item, moment)?.is_some());
@@ -180,9 +181,19 @@ fn push_candidate(
     subproject_id: Option<i64>,
 ) {
     let rank = priority(class);
-    let replace = best.as_ref().map(|current| rank > current.rank).unwrap_or(true);
+    let replace = best
+        .as_ref()
+        .map(|current| rank > current.rank)
+        .unwrap_or(true);
     if replace {
-        *best = Some(Candidate { class, title, detail, item_id, subproject_id, rank });
+        *best = Some(Candidate {
+            class,
+            title,
+            detail,
+            item_id,
+            subproject_id,
+            rank,
+        });
     }
 }
 
@@ -242,10 +253,18 @@ fn classify_daily(
     if db::daily_done_today(conn, item.id, &day)? {
         return Ok(None);
     }
-    let Some(start) = item.window_start.as_deref().and_then(|value| timeutil::at_clock(moment.date_naive(), value)) else {
+    let Some(start) = item
+        .window_start
+        .as_deref()
+        .and_then(|value| timeutil::at_clock(moment.date_naive(), value))
+    else {
         return Ok(None);
     };
-    let Some(end) = item.window_end.as_deref().and_then(|value| timeutil::at_clock(moment.date_naive(), value)) else {
+    let Some(end) = item
+        .window_end
+        .as_deref()
+        .and_then(|value| timeutil::at_clock(moment.date_naive(), value))
+    else {
         return Ok(None);
     };
     let grace_end = end + Duration::minutes(item.grace_min.unwrap_or(0));
@@ -265,15 +284,24 @@ fn classify_daily(
 fn item_detail(item: &Item, class: InterruptClass) -> String {
     match class {
         InterruptClass::MustNow => match item.due_at.as_deref().and_then(parse_stored) {
-            Some(due) => format!("截止 {}。这件重要，而且已经到了该动手的时间。", timeutil::format_short(due)),
+            Some(due) => format!(
+                "截止 {}。这件重要，而且已经到了该动手的时间。",
+                timeutil::format_short(due)
+            ),
             None => "这件重要，而且已经到了该动手的时间。".into(),
         },
         InterruptClass::Today if item.kind == "waiting" => {
-            format!("阻塞跟进时间到了。在等：{}", item.waiting_on.as_deref().unwrap_or("外部回复"))
+            format!(
+                "阻塞跟进时间到了。在等：{}",
+                item.waiting_on.as_deref().unwrap_or("外部回复")
+            )
         }
         InterruptClass::Today if item.kind == "todo" => "到了这条待办的提醒时间。".into(),
         InterruptClass::Today => match item.due_at.as_deref().and_then(parse_stored) {
-            Some(due) => format!("这件重要，截止是 {}，还没到最后半小时。", timeutil::format_short(due)),
+            Some(due) => format!(
+                "这件重要，截止是 {}，还没到最后半小时。",
+                timeutil::format_short(due)
+            ),
             None => "这件今天要处理。".into(),
         },
         InterruptClass::DailySoft => format!(

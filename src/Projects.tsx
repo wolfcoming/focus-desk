@@ -1,8 +1,8 @@
-﻿import { useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
+﻿import { useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { isAndroid } from "./android/platform";
 import { api, message } from "./api";
 import { ProjectBlocked } from "./ProjectBlocked";
-import type { IdeaTag, Item, Project, Subproject, SubprojectAttachment, SubprojectModuleId, WorkLog } from "./types";
+import type { IdeaTag, Item, Project, QuotaDay, QuotaView, Subproject, SubprojectAttachment, SubprojectModuleId, WorkLog } from "./types";
 import { IDEA_TAG_COLORS, parseQuadrant, quadrantValue, QUADRANT_OPTIONS, subStatus } from "./types";
 import { Chevron, DateTimeField, DayChecks, Dialog, Empty, ErrorText, Field, PercentSlider, TimeField, when } from "./widgets";
 
@@ -13,12 +13,40 @@ const SUB_MODULE_CATALOG: {
 }[] = [
   { id: "progress", label: "进度", kinds: ["regular"] },
   { id: "key_progress", label: "关键进展", kinds: ["regular"] },
+  { id: "daily_quota", label: "今日份量", kinds: ["regular", "periodic"] },
   { id: "ideas", label: "灵感标签板", kinds: ["regular", "periodic"] },
   { id: "todos", label: "待办", kinds: ["regular", "periodic"] },
   { id: "notes", label: "备注", kinds: ["regular", "periodic"] },
   { id: "attachments", label: "附件", kinds: ["regular", "periodic"] },
   { id: "retrospect", label: "复盘", kinds: ["regular", "periodic"] },
 ];
+
+const QUOTA_STAR_LIMIT = 10;
+
+function QuotaStarIcon({ filled }: { filled: boolean }) {
+  return (
+    <svg className="quota-star-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        d="M12 3.6 14.6 9l6 .5-4.6 3.9 1.5 5.8L12 16.6 6.5 19.2 8 13.4 3.4 9.5l6-.5L12 3.6Z"
+        fill={filled ? "currentColor" : "none"}
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function formatQuotaDayLabel(dayKey: string, todayKey: string) {
+  if (dayKey === todayKey) return "今天";
+  const today = new Date(`${todayKey}T12:00:00`);
+  const day = new Date(`${dayKey}T12:00:00`);
+  const diff = Math.round((today.getTime() - day.getTime()) / 86400000);
+  if (diff === 1) return "昨天";
+  if (diff === 2) return "前天";
+  const [, month, date] = dayKey.split("-");
+  return `${Number(month)}月${Number(date)}日`;
+}
 
 function defaultSubModules(kind: string): SubprojectModuleId[] {
   return kind === "periodic"
@@ -79,12 +107,10 @@ const emptySubForm = {
   name: "",
   description: "",
   quadrant: "iu",
-  progress: "doing",
   dueAt: "",
   repeatDays: "1,2,3,4,5",
   remind: false,
   remindAt: "09:00",
-  progressPercent: "0",
 };
 
 const progressLabel: Record<string, string> = {
@@ -268,6 +294,9 @@ export function Projects({
   openTodoId = null,
   onRequestOpenTodo,
   onRequestCloseTodo,
+  quotaHistoryOpen: quotaHistoryOpenProp,
+  onRequestOpenQuotaHistory,
+  onRequestCloseQuotaHistory,
   chromeBack = true,
 }: {
   revision: number;
@@ -281,6 +310,9 @@ export function Projects({
   openTodoId?: number | null;
   onRequestOpenTodo?: (id: number) => void;
   onRequestCloseTodo?: () => void;
+  quotaHistoryOpen?: boolean;
+  onRequestOpenQuotaHistory?: () => void;
+  onRequestCloseQuotaHistory?: () => void;
   chromeBack?: boolean;
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -345,6 +377,27 @@ export function Projects({
   const [attachments, setAttachments] = useState<SubprojectAttachment[]>([]);
   const [attachmentForm, setAttachmentForm] = useState({ title: "", target: "" });
   const [addingAttachment, setAddingAttachment] = useState(false);
+  const [quota, setQuota] = useState<QuotaView | null>(null);
+  const [quotaEditing, setQuotaEditing] = useState(false);
+  const [quotaTargetDraft, setQuotaTargetDraft] = useState("8");
+  const [quotaUnitDraft, setQuotaUnitDraft] = useState("");
+  const [internalQuotaHistoryOpen, setInternalQuotaHistoryOpen] = useState(false);
+  const controlledQuotaHistory = onRequestOpenQuotaHistory != null;
+  const quotaHistoryOpen = controlledQuotaHistory
+    ? (quotaHistoryOpenProp ?? false)
+    : internalQuotaHistoryOpen;
+  const [quotaRecords, setQuotaRecords] = useState<QuotaDay[]>([]);
+  const [quotaHasMore, setQuotaHasMore] = useState(false);
+
+  function openQuotaHistoryPage() {
+    if (onRequestOpenQuotaHistory) onRequestOpenQuotaHistory();
+    else setInternalQuotaHistoryOpen(true);
+  }
+
+  function closeQuotaHistoryPage() {
+    if (onRequestCloseQuotaHistory) onRequestCloseQuotaHistory();
+    else setInternalQuotaHistoryOpen(false);
+  }
 
   async function load() {
     const [nextProjects, nextSubs, nextLogs, nextTodos] = await Promise.all([
@@ -505,6 +558,7 @@ export function Projects({
     setFocusIdeaId(null);
     setModulePickerOpen(false);
     setPreviewModuleId(null);
+    setInternalQuotaHistoryOpen(false);
     ideaDragRef.current = null;
   }, [selectedId]);
 
@@ -518,6 +572,13 @@ export function Projects({
       setEditingNotes(false);
       setEditingRetrospect(false);
       setAddingAttachment(false);
+      setQuota(null);
+      setQuotaEditing(false);
+      setQuotaTargetDraft("8");
+      setQuotaUnitDraft("");
+      setInternalQuotaHistoryOpen(false);
+      setQuotaRecords([]);
+      setQuotaHasMore(false);
       setPlacingIdea(null);
       setDraggingIdeaId(null);
       setFocusIdeaId(null);
@@ -548,6 +609,42 @@ export function Projects({
       cancelled = true;
     };
   }, [openSubId]);
+
+  const openedHasQuota = useMemo(() => {
+    if (openSubId == null) return false;
+    const currentOpen = subs.find((sub) => sub.id === openSubId);
+    return currentOpen ? subModules(currentOpen).includes("daily_quota") : false;
+  }, [openSubId, subs]);
+
+  useEffect(() => {
+    if (openSubId == null || !openedHasQuota) {
+      setQuota(null);
+      setQuotaEditing(false);
+      setInternalQuotaHistoryOpen(false);
+      setQuotaRecords([]);
+      setQuotaHasMore(false);
+      return;
+    }
+    let cancelled = false;
+    void Promise.all([api.getQuota(openSubId), api.listQuotaDays(openSubId)])
+      .then(([next, records]) => {
+        if (cancelled) return;
+        setQuota(next);
+        setQuotaRecords(records);
+        const recentKeys = new Set(next.history.map((day) => day.day));
+        setQuotaHasMore(records.some((day) => !recentKeys.has(day.day)));
+        if (!quotaEditing) {
+          setQuotaTargetDraft(String(next.target));
+          setQuotaUnitDraft(next.unit);
+        }
+      })
+      .catch((reason) => {
+        if (!cancelled) setError(message(reason));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [openSubId, openedHasQuota]);
 
   useEffect(() => {
     const currentOpen = subs.find((sub) => sub.id === openSubId);
@@ -836,6 +933,29 @@ export function Projects({
         </>
       );
     }
+    if (moduleId === "daily_quota") {
+      return (
+        <>
+          <div className="section-head">
+            <h2>今日份量</h2>
+            <span className="section-count">3/8</span>
+          </div>
+          <p className="quota-summary">已完成 3 杯 · 还剩 5</p>
+          <div className="quota-stars" aria-hidden>
+            {Array.from({ length: 8 }, (_, index) => (
+              <span key={index} className={index < 3 ? "quota-star is-filled" : "quota-star"}>
+                <QuotaStarIcon filled={index < 3} />
+              </span>
+            ))}
+          </div>
+          <div className="quota-recent" aria-hidden>
+            <div className="quota-recent-row"><span>今天</span><strong>3/8</strong></div>
+            <div className="quota-recent-row"><span>昨天</span><strong>8/8</strong></div>
+            <div className="quota-recent-row"><span>前天</span><strong>5/8</strong></div>
+          </div>
+        </>
+      );
+    }
     return (
       <>
         <div className="section-head">
@@ -845,6 +965,50 @@ export function Projects({
         <div className="module-readonly is-empty">暂无内容</div>
       </>
     );
+  }
+
+  async function refreshQuotaMeta(subId: number, next: QuotaView) {
+    setQuota(next);
+    const records = await api.listQuotaDays(subId);
+    setQuotaRecords(records);
+    const recentKeys = new Set(next.history.map((day) => day.day));
+    setQuotaHasMore(records.some((day) => !recentKeys.has(day.day)));
+  }
+
+  async function applyQuotaCount(nextCount: number) {
+    if (!opened || !quota) return;
+    setBusy(true);
+    try {
+      const next = await api.setQuotaDayCount(opened.id, quota.today, nextCount);
+      await refreshQuotaMeta(opened.id, next);
+      setError("");
+    } catch (reason) {
+      setError(message(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveQuotaConfig() {
+    if (!opened) return;
+    const target = Number.parseInt(quotaTargetDraft, 10);
+    if (!Number.isFinite(target) || target < 1) {
+      setError("目标次数至少为 1");
+      return;
+    }
+    setBusy(true);
+    try {
+      const next = await api.setQuotaConfig(opened.id, target, quotaUnitDraft.trim());
+      await refreshQuotaMeta(opened.id, next);
+      setQuotaTargetDraft(String(next.target));
+      setQuotaUnitDraft(next.unit);
+      setQuotaEditing(false);
+      setError("");
+    } catch (reason) {
+      setError(message(reason));
+    } finally {
+      setBusy(false);
+    }
   }
 
   function removeSubModule(sub: Subproject, moduleId: SubprojectModuleId) {
@@ -1354,7 +1518,51 @@ export function Projects({
           )}
         </div>
       )}
-      {current && opened && (
+      {current && opened && quotaHistoryOpen && (
+        <div className="project-page sub-detail quota-history-page">
+          {chromeBack && (
+            <button
+              type="button"
+              className="back"
+              onClick={closeQuotaHistoryPage}
+            >
+              返回 {opened.name}
+            </button>
+          )}
+          <header className="project-header">
+            <div className="project-header-top">
+              <div className="project-heading">
+                <h1>份量记录</h1>
+              </div>
+            </div>
+            <p className="lead">「{opened.name}」按天完成情况</p>
+          </header>
+          <ErrorText text={error} />
+          {quotaRecords.length === 0 ? (
+            <Empty text="还没有份量记录。" />
+          ) : (
+            <ul className="quota-record-list">
+              {quotaRecords.map((day) => {
+                const target = quota?.target ?? 8;
+                const unitLabel = (quota?.unit ?? "").trim() || "次";
+                const done = day.count >= target;
+                return (
+                  <li key={day.day} className={done ? "quota-record-row is-done" : "quota-record-row"}>
+                    <div className="quota-record-main">
+                      <strong>{formatQuotaDayLabel(day.day, quota?.today ?? day.day)}</strong>
+                      <span className="meta">{day.day}</span>
+                    </div>
+                    <span className="quota-record-count">
+                      {day.count}/{target} {unitLabel}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+      {current && opened && !quotaHistoryOpen && (
         <div className="project-page sub-detail">
           {chromeBack && (
             <button
@@ -2086,6 +2294,149 @@ export function Projects({
                 </section>
               );
             }
+            if (moduleId === "daily_quota") {
+              const target = quota?.target ?? 8;
+              const count = quota?.todayCount ?? 0;
+              const unit = (quota?.unit ?? "").trim();
+              const unitLabel = unit || "次";
+              const remain = Math.max(target - count, 0);
+              const useStars = target <= QUOTA_STAR_LIMIT;
+              const recent = quota?.history ?? [];
+              const todayKey = quota?.today ?? "";
+              return (
+                <section className="project-section module-section" key={moduleId}>
+                  <div className="section-head">
+                    <h2>今日份量</h2>
+                    <span className="section-count">{count}/{target}</span>
+                    <button
+                      type="button"
+                      className="quiet section-edit"
+                      disabled={busy}
+                      onClick={() => {
+                        if (quota) {
+                          setQuotaTargetDraft(String(quota.target));
+                          setQuotaUnitDraft(quota.unit);
+                        }
+                        setQuotaEditing((value) => !value);
+                      }}
+                    >
+                      {quotaEditing ? "收起设置" : "设置"}
+                    </button>
+                    {moduleHideButton("daily_quota")}
+                  </div>
+                  {quotaEditing && (
+                    <div className="stack detail-form quota-config">
+                      <div className="quota-config-row">
+                        <Field label="每天目标">
+                          <input
+                            type="number"
+                            min={1}
+                            max={99}
+                            value={quotaTargetDraft}
+                            onChange={(event) => setQuotaTargetDraft(event.target.value)}
+                          />
+                        </Field>
+                        <Field label="单位，可空">
+                          <input
+                            value={quotaUnitDraft}
+                            placeholder="杯 / 组 / 次"
+                            maxLength={8}
+                            onChange={(event) => setQuotaUnitDraft(event.target.value)}
+                          />
+                        </Field>
+                      </div>
+                      <div className="actions">
+                        <button type="button" className="primary" disabled={busy} onClick={() => void saveQuotaConfig()}>
+                          保存
+                        </button>
+                        <button
+                          type="button"
+                          className="quiet"
+                          disabled={busy}
+                          onClick={() => {
+                            if (quota) {
+                              setQuotaTargetDraft(String(quota.target));
+                              setQuotaUnitDraft(quota.unit);
+                            }
+                            setQuotaEditing(false);
+                          }}
+                        >
+                          取消
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  <p className="quota-summary">
+                    已完成 {count} {unitLabel}
+                    {remain > 0 ? ` · 还剩 ${remain}` : " · 今天已满"}
+                  </p>
+                  {useStars ? (
+                    <div className="quota-stars" role="group" aria-label={`今日进度 ${count}/${target}`}>
+                      {Array.from({ length: target }, (_, index) => {
+                        const filled = index < count;
+                        return (
+                          <button
+                            key={index}
+                            type="button"
+                            className={filled ? "quota-star is-filled" : "quota-star"}
+                            aria-pressed={filled}
+                            aria-label={filled ? `设为 ${index} ${unitLabel}` : `设为 ${index + 1} ${unitLabel}`}
+                            disabled={busy || !quota}
+                            onClick={() => void applyQuotaCount(filled && count === index + 1 ? index : index + 1)}
+                          >
+                            <QuotaStarIcon filled={filled} />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="quota-counter">
+                      <button
+                        type="button"
+                        className="quiet"
+                        disabled={busy || !quota || count <= 0}
+                        aria-label="减少一次"
+                        onClick={() => void applyQuotaCount(count - 1)}
+                      >
+                        −
+                      </button>
+                      <strong>{count}</strong>
+                      <button
+                        type="button"
+                        className="quiet"
+                        disabled={busy || !quota}
+                        aria-label="增加一次"
+                        onClick={() => void applyQuotaCount(count + 1)}
+                      >
+                        +
+                      </button>
+                    </div>
+                  )}
+                  {recent.length > 0 && (
+                    <div className="quota-recent" aria-label="近三天完成情况">
+                      {[...recent].reverse().map((day) => (
+                        <div key={day.day} className="quota-recent-row">
+                          <span>{formatQuotaDayLabel(day.day, todayKey)}</span>
+                          <strong className={day.count >= target ? "is-done" : undefined}>
+                            {day.count}/{target}
+                          </strong>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {(quotaHasMore || quotaRecords.length > 3) && (
+                    <button
+                      type="button"
+                      className="quiet quota-more"
+                      disabled={busy}
+                      onClick={openQuotaHistoryPage}
+                    >
+                      查看更多
+                    </button>
+                  )}
+                </section>
+              );
+            }
             if (moduleId === "retrospect") {
               const retrospectText = (opened.retrospect ?? "").trim();
               return (
@@ -2297,9 +2648,6 @@ export function Projects({
           <form className="stack" onSubmit={(event) => {
             event.preventDefault();
             void run(async () => {
-              const progressPercent = subForm.kind === "regular" && subForm.progress === "doing"
-                ? Math.max(0, Math.min(100, Number(subForm.progressPercent) || 0))
-                : null;
               const quadrant = parseQuadrant(subForm.quadrant);
               await api.createSubproject({
                 projectId: current.id,
@@ -2308,12 +2656,12 @@ export function Projects({
                 description: subForm.description,
                 important: quadrant?.important ?? true,
                 urgent: quadrant?.urgent ?? false,
-                progress: subForm.kind === "regular" ? subForm.progress : "",
+                progress: subForm.kind === "regular" ? "not_started" : "",
                 dueAt: subForm.kind === "regular" ? subForm.dueAt || null : null,
                 repeatDays: subForm.kind === "periodic" ? subForm.repeatDays : null,
                 remind: subForm.kind === "periodic" && subForm.remind,
                 remindAt: subForm.kind === "periodic" && subForm.remind ? subForm.remindAt : null,
-                progressPercent,
+                progressPercent: null,
               });
               setSubForm(emptySubForm);
               setCreateSub(false);
@@ -2341,31 +2689,6 @@ export function Projects({
                     ))}
                   </select>
                 </Field>
-                <Field label="进度">
-                  <select
-                    value={subForm.progress}
-                    onChange={(event) => {
-                      const progress = event.target.value;
-                      setSubForm({
-                        ...subForm,
-                        progress,
-                        progressPercent: progress === "doing"
-                          ? subForm.progressPercent.trim() !== "" ? subForm.progressPercent : "0"
-                          : subForm.progressPercent,
-                      });
-                    }}
-                  >
-                    <option value="not_started">未开始</option>
-                    <option value="doing">进行中</option>
-                    <option value="done">已完成</option>
-                  </select>
-                </Field>
-                {subForm.progress === "doing" && (
-                  <PercentSlider
-                    value={Number(subForm.progressPercent) || 0}
-                    onChange={(value) => setSubForm({ ...subForm, progressPercent: String(value) })}
-                  />
-                )}
                 <DateTimeField label="截止时间，可空" value={subForm.dueAt} emptyText="未设置，点这里选择" onChange={(dueAt) => setSubForm({ ...subForm, dueAt })} />
               </>
             ) : (

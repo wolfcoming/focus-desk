@@ -6,11 +6,9 @@ import { showToast } from "../widgets";
 export function More({
   revision,
   onOpenSettings,
-  onOpenAuth,
 }: {
   revision: number;
   onOpenSettings: () => void;
-  onOpenAuth: () => void;
 }) {
   const [signedIn, setSignedIn] = useState(false);
   const [email, setEmail] = useState("");
@@ -62,7 +60,7 @@ export function More({
       <button
         type="button"
         className="android-mine-profile"
-        onClick={() => (signedIn ? onOpenSettings() : onOpenAuth())}
+        onClick={onOpenSettings}
       >
         <span className="android-mine-avatar" aria-hidden="true">{avatarText}</span>
         <span className="android-mine-profile-copy">
