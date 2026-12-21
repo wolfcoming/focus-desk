@@ -3,7 +3,7 @@ use std::path::Path;
 use chrono::Duration;
 
 use crate::db::{self, Item, ReminderView};
-use crate::judge::{InterruptClass, priority};
+use crate::interrupt::{InterruptClass, priority};
 use crate::timeutil::{self, now, parse_stored};
 
 struct Candidate {

@@ -6,7 +6,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HOST="${SYNC_HOST:-root@47.93.153.219}"
 REMOTE_DIR="${SYNC_REMOTE_DIR:-/opt/focus-desk-sync}"
-PUBLIC_BASE="${SYNC_PUBLIC_BASE:-http://47.93.153.219:8081}"
+PORT="${SYNC_PORT:-8082}"
+PUBLIC_BASE="${SYNC_PUBLIC_BASE:-http://47.93.153.219:${PORT}}"
 BUNDLE="$(mktemp -t focus-desk-sync.XXXXXX.tar.gz)"
 
 cleanup() { rm -f "$BUNDLE"; }
@@ -34,7 +35,12 @@ mvn -q clean -DskipTests package
 systemctl restart focus-desk-sync
 sleep 4
 systemctl --no-pager --full status focus-desk-sync | sed -n '1,18p'
-curl -sf http://127.0.0.1:8081/api/v1/health
+ss -lntp | grep ":${PORT}" || true
+for i in \$(seq 1 20); do
+  if curl -sf "http://127.0.0.1:${PORT}/api/v1/health" >/dev/null; then break; fi
+  sleep 2
+done
+curl -sf "http://127.0.0.1:${PORT}/api/v1/health"
 echo
 EOF
 

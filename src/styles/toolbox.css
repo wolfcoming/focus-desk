@@ -1,0 +1,262 @@
+/* ——— Toolbox ——— */
+.toolbox {
+  padding: 26px 30px 40px;
+  max-width: 980px;
+  margin: 0 auto;
+  min-height: 0;
+}
+.toolbox-head h1 {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.toolbox-lead {
+  margin: 6px 0 0;
+  color: var(--ink-faint);
+  font-size: 13px;
+}
+.toolbox-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+  margin-top: 26px;
+}
+.toolbox-card {
+  width: 264px;
+  min-height: 264px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface-bright);
+  box-shadow: var(--shadow-plate);
+}
+.toolbox-card-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.toolbox-card-icon {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+}
+.toolbox-card-icon svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.toolbox-countdown-setting {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  margin: auto 0 18px;
+}
+.toolbox-step-btn {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface-recessed);
+  color: var(--ink-soft);
+  cursor: pointer;
+  transition: background 140ms var(--ease), transform 140ms var(--ease);
+}
+.toolbox-step-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+}
+.toolbox-step-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+.toolbox-step-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.toolbox-step-btn svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.toolbox-duration {
+  min-width: 96px;
+  text-align: center;
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 4px;
+}
+.toolbox-duration strong {
+  font-size: 44px;
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.toolbox-duration span {
+  font-size: 13px;
+  color: var(--ink-faint);
+}
+.toolbox-start-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 11px 14px;
+  border: 1px solid var(--accent-deep);
+  border-radius: 11px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 140ms var(--ease), transform 140ms var(--ease);
+}
+.toolbox-start-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+.toolbox-start-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.toolbox-start-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.toolbox-start-btn svg {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.toolbox-hint {
+  margin: 10px 0 0;
+  min-height: 16px;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-mute);
+}
+
+/* ——— Detached desktop countdown widget (its own frameless window) ——— */
+html:has(.countdown-widget),
+body:has(.countdown-widget) {
+  background: transparent;
+}
+.countdown-widget {
+  width: 224px;
+  height: 132px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 8px 12px 10px;
+  border: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--surface-bright) 82%, transparent);
+  backdrop-filter: blur(18px) saturate(1.15);
+  -webkit-backdrop-filter: blur(18px) saturate(1.15);
+  box-shadow: 0 10px 30px rgba(42, 54, 64, 0.2);
+  user-select: none;
+}
+.countdown-widget-grip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 18px;
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--ink-faint);
+  cursor: grab;
+}
+.countdown-widget-grip:active { cursor: grabbing; }
+.countdown-widget-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.countdown-widget-time {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 42px;
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.countdown-widget-time.is-finished { color: var(--amber); }
+.countdown-widget-time.is-paused { color: var(--ink-faint); }
+.countdown-widget-actions {
+  display: flex;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.countdown-widget-actions button {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 6px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-bright);
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.countdown-widget-actions button:hover { background: var(--accent-soft); color: var(--accent-deep); }
+.countdown-widget-actions button.is-stop { color: var(--danger); }
+.countdown-widget-actions svg {
+  width: 13px;
+  height: 13px;
+  fill: currentColor;
+  stroke: none;
+}
+
+/* ——— Android permission guidance button ——— */
+.toolbox-permission-btn {
+  margin-top: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--amber);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--amber) 10%, var(--surface-bright));
+  color: var(--amber);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}

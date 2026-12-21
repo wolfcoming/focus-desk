@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_PASS="${1:?mysql root password required}"
+PORT="${SYNC_PORT:-8082}"
 DBPASS="$(grep '^DB_PASSWORD=' /etc/focus-desk-sync/app.env | cut -d= -f2-)"
 
 mysql -uroot -p"$ROOT_PASS" <<SQL
@@ -18,12 +19,12 @@ systemctl enable focus-desk-sync
 systemctl restart focus-desk-sync
 sleep 5
 systemctl --no-pager --full status focus-desk-sync | sed -n '1,20p'
-ss -lntp | grep 8081 || true
+ss -lntp | grep "$PORT" || true
 echo '--- health ---'
-curl -sS http://127.0.0.1:8081/api/v1/health || true
+curl -sS "http://127.0.0.1:${PORT}/api/v1/health" || true
 echo
 echo '--- register ---'
-curl -sS -X POST http://127.0.0.1:8081/api/v1/auth/register \
+curl -sS -X POST "http://127.0.0.1:${PORT}/api/v1/auth/register" \
   -H 'Content-Type: application/json' \
   -d '{"email":"demo@focusdesk.local","password":"DemoPass123"}' || true
 echo

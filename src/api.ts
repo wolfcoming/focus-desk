@@ -39,20 +39,19 @@ export function message(error: unknown) {
 // 只有真正修改同步数据的命令才触发自动同步。
 // 读命令、账号/同步命令（尤其 sync_now）、本地设置与提醒状态都不触发，避免递归。
 const WRITE_COMMANDS = new Set([
-  "create_project", "update_project", "set_project_status", "delete_project",
+  "create_project", "update_project", "delete_project",
   "create_subproject", "set_subproject_progress", "set_subproject_due", "set_subproject_repeat",
-  "set_subproject_reminder", "set_subproject_quadrant", "rename_subproject", "update_subproject",
+  "set_subproject_reminder", "set_subproject_quadrant", "update_subproject",
   "set_subproject_modules", "set_subproject_notes", "set_subproject_retrospect",
   "set_subproject_status", "delete_subproject", "reorder_subprojects",
   "add_subproject_attachment", "delete_subproject_attachment",
   "add_work_log", "update_work_log", "delete_work_log",
   "set_quota_config", "set_quota_day_count",
   "add_idea_tag", "update_idea_tag", "move_idea_tag", "delete_idea_tag",
-  "capture", "capture_inbox", "save_item", "complete_item", "set_todo_done",
-  "drop_item", "start_item", "set_today", "bump_follow_up",
+  "save_item", "complete_item", "set_todo_done",
+  "drop_item", "set_today", "bump_follow_up",
   "create_note_node", "save_note_node", "rename_note_node",
   "set_note_starred", "set_note_pinned", "move_note_node", "delete_note_node",
-  "load_demo",
 ]);
 
 function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -69,8 +68,6 @@ export const api = {
     invoke<Project>("create_project", { input }),
   updateProject: (id: number, name: string, outcome: string) =>
     invoke<Project>("update_project", { id, name, outcome }),
-  setProjectStatus: (id: number, status: string) =>
-    invoke<Project>("set_project_status", { id, status }),
   listSubprojects: (projectId: number | null) => invoke<Subproject[]>("list_subprojects", { projectId }),
   createSubproject: (input: {
     projectId: number;
@@ -96,8 +93,6 @@ export const api = {
     invoke<Subproject>("set_subproject_reminder", { id, remind, remindAt }),
   setSubprojectQuadrant: (id: number, important: boolean, urgent: boolean) =>
     invoke<Subproject>("set_subproject_quadrant", { id, important, urgent }),
-  renameSubproject: (id: number, name: string) =>
-    invoke<Subproject>("rename_subproject", { id, name }),
   updateSubproject: (id: number, name: string, description: string) =>
     invoke<Subproject>("update_subproject", { id, name, description }),
   setSubprojectModules: (id: number, modules: string[]) =>
@@ -140,13 +135,11 @@ export const api = {
     invoke<Subproject>("set_subproject_status", { id, status, pauseSubprojectId }),
   deleteProject: (id: number) => invoke<void>("delete_project", { id }),
   deleteSubproject: (id: number) => invoke<void>("delete_subproject", { id }),
-  capture: (title: string) => invoke<Item>("capture", { title }),
   saveItem: (draft: ItemDraft) => invoke<Item>("save_item", { draft }),
   listItems: (kind: string | null) => invoke<Item[]>("list_items", { kind }),
   completeItem: (id: number) => invoke<Item>("complete_item", { id }),
   setTodoDone: (id: number, done: boolean) => invoke<Item>("set_todo_done", { id, done }),
   dropItem: (id: number) => invoke<void>("drop_item", { id }),
-  startItem: (id: number) => invoke<Item>("start_item", { id }),
   setToday: (ids: number[]) => invoke<void>("set_today", { ids }),
   today: () => invoke<TodayBoard>("today_board"),
   bumpFollowUp: (id: number, days: number) => invoke<Item>("bump_follow_up", { id, days }),
@@ -166,16 +159,13 @@ export const api = {
   postponeReminderDue: (minutes: number | null, at: string | null) =>
     invoke<void>("postpone_reminder_due", { minutes, at }),
   resolveStall: (action: string) => invoke<void>("resolve_stall", { action }),
-  checkReminders: () => invoke<Reminder | null>("check_reminders"),
   testAiConnection: (baseUrl: string | null, model: string | null, apiKey: string | null) =>
     invoke<string>("test_ai_connection", { baseUrl, model, apiKey }),
   clarify: (id: number) => invoke<ClarifyResult>("ai_clarify", { id }),
   morning: () => invoke<MorningResult>("ai_morning"),
   followUpLines: (id: number, extra: string | null) =>
     invoke<{ scripts: string[]; thinking: string | null }>("ai_follow_up_lines", { id, extra }),
-  loadDemo: () => invoke<void>("load_demo"),
   syncStatus: () => invoke<SyncStatusView>("get_sync_status"),
-  setSyncBaseUrl: (baseUrl: string) => invoke<SyncStatusView>("set_sync_base_url", { baseUrl }),
   syncRegister: (email: string, password: string, displayName?: string | null, baseUrl?: string | null) =>
     invoke<SyncStatusView>("sync_register", {
       email,

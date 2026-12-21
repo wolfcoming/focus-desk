@@ -2,10 +2,11 @@ mod ai;
 mod commands;
 mod countdown;
 mod db;
-mod judge;
+mod interrupt;
 mod notes;
 mod schedule;
 mod secret;
+mod sticky;
 mod sync;
 mod timeutil;
 
@@ -124,34 +125,26 @@ pub fn run() {
             commands::set_subproject_status,
             commands::delete_project,
             commands::delete_subproject,
-            commands::capture,
-            commands::capture_inbox,
             commands::save_item,
             commands::list_items,
             commands::complete_item,
             commands::set_todo_done,
             commands::drop_item,
-            commands::start_item,
             commands::set_today,
             commands::today_board,
             commands::bump_follow_up,
             commands::get_settings,
             commands::save_settings,
             commands::active_reminder,
-            commands::preview_judgment,
-            commands::resolve_reminder,
             commands::acknowledge_reminder,
             commands::open_reminder_detail,
             commands::postpone_reminder_due,
             commands::resolve_stall,
-            commands::check_reminders,
             commands::test_ai_connection,
             commands::ai_clarify,
             commands::ai_morning,
             commands::ai_follow_up_lines,
-            commands::load_demo,
             commands::get_sync_status,
-            commands::set_sync_base_url,
             commands::sync_register,
             commands::sync_login,
             commands::sync_logout,
@@ -165,6 +158,7 @@ pub fn run() {
             commands::set_note_pinned,
             commands::move_note_node,
             commands::delete_note_node,
+            sticky::open_sticky,
             countdown::countdown_state,
             countdown::countdown_broadcast,
             countdown::countdown_action,

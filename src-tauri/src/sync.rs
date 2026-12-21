@@ -6,7 +6,8 @@ use crate::db;
 
 const SERVICE: &str = "com.focusdesk.app";
 const TOKEN_ACCOUNT: &str = "sync_jwt";
-const DEFAULT_BASE: &str = "http://47.93.153.219:8081";
+const DEFAULT_BASE: &str = "http://47.93.153.219:8082";
+const LEGACY_BASE: &str = "http://47.93.153.219:8081";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,12 +106,19 @@ pub fn status(conn: &Connection) -> Result<SyncStatusView, String> {
 }
 
 pub fn base_url(conn: &Connection) -> Result<String, String> {
-    Ok(db::get_setting(conn, "sync_base_url")?
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_BASE.to_string())
-        .trim()
-        .trim_end_matches('/')
-        .to_string())
+    let stored = db::get_setting(conn, "sync_base_url")?
+        .map(|value| value.trim().trim_end_matches('/').to_string())
+        .filter(|value| !value.is_empty());
+    let url = match stored {
+        // 8081 is now occupied by another service; move existing installs to the new port.
+        Some(value) if value == LEGACY_BASE => {
+            db::set_setting(conn, "sync_base_url", DEFAULT_BASE)?;
+            DEFAULT_BASE.to_string()
+        }
+        Some(value) => value,
+        None => DEFAULT_BASE.to_string(),
+    };
+    Ok(url)
 }
 
 pub fn set_base_url(conn: &Connection, value: &str) -> Result<(), String> {

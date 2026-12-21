@@ -20,11 +20,11 @@ The product centers on “今日三件” (at most three personally chosen proje
 
 ## Operating Context
 
-Runs as a Tauri desktop app (Windows and macOS) with a local SQLite store; closing the main window leaves the tray for reminders. Login-at-startup is optional. AI is used only for specific assists (todo affiliation, today suggestions, weekly summary, blocked-item phrasing, matching “what I’m doing now”); switch suggestions follow local rules. Important/urgent come from the user’s quadrant marks; system interrupts emphasize important items with due/follow-up times.
+Runs as a Tauri desktop app (Windows and macOS) plus an Android build sharing the same Rust core; a local SQLite store holds the data, and closing the main window leaves the tray for reminders. Login-at-startup is optional. Optional multi-device sync runs against a self-hosted Spring Boot service. AI is used only for specific assists (todo affiliation, today suggestions, blocked-item phrasing); whether to interrupt is decided by local rules. Important/urgent come from the user’s quadrant marks; system interrupts emphasize important items with due/follow-up times.
 
 ## Capabilities and Constraints
 
-Confirmed surfaces: 待办, 大项目 / 子任务 (常规 / 周期性), 今日三件, 今天的日常, 阻塞项 (in project detail), 设置. Soft caps: roughly ≤3 active large projects and ≤5 active subtasks (reminders only). Terminology in the current Chinese UI is the product vocabulary but is not locked as an immutable brand asset for redesign. Navigation structure and current layout are not binding constraints for a visual redesign. Stack and native packaging remain Tauri + React/Vite; redesign must preserve working behavior and local-data model.
+Confirmed surfaces: 待办, 大项目 / 子任务 (常规 / 周期性), 今日三件, 今天的日常, 阻塞项 (in project detail), 笔记, 工具集 (倒计时), 设置. Soft caps: roughly ≤3 active large projects and ≤5 active subtasks (reminders only). Terminology in the current Chinese UI is the product vocabulary but is not locked as an immutable brand asset for redesign. Navigation structure and current layout are not binding constraints for a visual redesign. Stack and native packaging remain Tauri + React/Vite; redesign must preserve working behavior and local-data model.
 
 ## Brand Commitments
 
@@ -32,7 +32,7 @@ Product name: **Little Fun**. Desired first impression for redesign: like a clea
 
 ## Evidence on Hand
 
-README.md describes product scope and terminology. Live UI lives under `src/` (App shell, Today, Todos, Projects, Progress, Weekly, Settings, Reminder) with `src/styles.css`. Sample data can be loaded from Settings. Do not invent customers, reviews, pricing, or usage metrics.
+README.md describes product scope and terminology. Live UI lives under `src/` (App shell, Today, Todos, Notes, Projects, Toolbox, Settings, Reminder) with `src/styles.css`, plus an Android shell under `src/android/`. Do not invent customers, reviews, pricing, or usage metrics.
 
 ## Product Principles
 

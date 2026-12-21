@@ -110,6 +110,7 @@ export const IDEA_TAG_COLORS = [
 ] as const;
 
 export type Item = {
+  completedAt?: string | null;
   id: number;
   kind: string;
   title: string;

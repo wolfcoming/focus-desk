@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 56">
+  <defs>
+    <linearGradient id="steel"><stop stop-color="#4c241c"/><stop offset=".5" stop-color="#b39789"/><stop offset="1" stop-color="#593933"/></linearGradient>
+    <linearGradient id="stem"><stop stop-color="#b51308"/><stop offset=".22" stop-color="#e42b15"/><stop offset=".56" stop-color="#970400"/><stop offset=".88" stop-color="#760300"/><stop offset="1" stop-color="#d02414"/></linearGradient>
+    <radialGradient id="foot" cx=".7" cy=".25" r=".78"><stop stop-color="#f77758"/><stop offset=".56" stop-color="#dc1709"/><stop offset=".86" stop-color="#bf1003"/><stop offset="1" stop-color="#860801"/></radialGradient>
+    <radialGradient id="cap" cx=".72" cy=".25" r=".9"><stop stop-color="#ff9a87"/><stop offset=".58" stop-color="#ff4a32"/><stop offset="1" stop-color="#cb1207"/></radialGradient>
+  </defs>
+  <g transform="rotate(17 20 25)">
+    <path d="M18.4 35h3.2l-.5 17-1.1 2-1.2-2z" fill="url(#steel)"/>
+    <ellipse cx="20" cy="32" rx="14" ry="11.5" fill="url(#foot)"/>
+    <ellipse cx="20" cy="30" rx="13.6" ry="10.3" fill="url(#foot)"/>
+    <path d="M12 13h16l1 15c0 9-18 9-18 0Z" fill="url(#stem)"/>
+    <path d="M6 12a14 11 0 0 0 28 0v5a14 10 0 0 1-28 0z" fill="#a80c03"/>
+    <ellipse cx="20" cy="14" rx="14" ry="11.8" fill="url(#cap)" stroke="#f34931" stroke-width=".6"/>
+    <ellipse cx="21" cy="12.5" rx="10.5" ry="8.5" fill="#ff9080" opacity=".32"/>
+    <path d="M16 5Q26 2 31 12" fill="none" stroke="#ffe9d7" stroke-width="1.4" opacity=".72"/>
+  </g>
+</svg>

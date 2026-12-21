@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import { installTheme } from "./theme";
 import "./styles.css";
+import "./styles/toolbox.css";
 
 installTheme();
 

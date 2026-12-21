@@ -1,3 +1,4 @@
+import { DesktopTools } from "./desktop/DesktopTools";
 import { useEffect, useState } from "react";
 import { isAndroid } from "./android/platform";
 import { useCountdown } from "./countdown";
@@ -66,7 +67,7 @@ export function Toolbox() {
       ? "可在屏幕右上角的悬浮窗中暂停、恢复或停止。"
       : "点击后会在屏幕右上角显示悬浮倒计时。";
 
-  return (
+  const timer = (
     <section className="toolbox">
       <header className="toolbox-head">
         <div>
@@ -130,4 +131,5 @@ export function Toolbox() {
       </div>
     </section>
   );
+  return isAndroid() ? timer : <DesktopTools timer={timer} />;
 }

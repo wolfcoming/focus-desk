@@ -1,6 +1,6 @@
 # Little Fun Sync API
 
-Spring Boot 同步服务，默认端口 **8081**（避开本机已有 8080 服务）。
+Spring Boot 同步服务，默认端口 **8082**（8081 已被其他服务占用；可用 `SERVER_PORT` 环境变量覆盖）。
 
 ## 接口
 
@@ -38,4 +38,4 @@ mvn spring-boot:run
 
 ## 生产
 
-用 systemd 环境变量注入 `DB_*` / `JWT_SECRET`，监听 `8081`。
+用 systemd 环境变量注入 `DB_*` / `JWT_SECRET`，默认监听 `8082`；需要改端口时注入 `SERVER_PORT`。

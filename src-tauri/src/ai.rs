@@ -288,35 +288,6 @@ fn parse_scripts(text: &str) -> Result<Vec<String>, String> {
     Ok(scripts)
 }
 
-pub async fn match_id(
-    config: &AiConfig,
-    text: &str,
-    items: &[Item],
-) -> Result<(Option<i64>, Option<String>), String> {
-    if text.trim().chars().count() < 2 || items.is_empty() {
-        return Ok((None, None));
-    }
-    let listed = items
-        .iter()
-        .map(|item| format!("{} {} {}", item.id, item.kind, item.title))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let reply = chat(
-        config,
-        "判断用户正在做的事是否对应列表中的某一条。只返回 JSON：{\"itemId\":数字或 null}。不能编造 id。对不上就返回 null。",
-        &format!("用户说：{text}\n列表：\n{listed}"),
-    )
-    .await?;
-    let value = extract_json(&reply.content)?;
-    let id = value.get("itemId").and_then(|item| item.as_i64());
-    if let Some(id) = id {
-        if items.iter().any(|item| item.id == id) {
-            return Ok((Some(id), reply.thinking));
-        }
-    }
-    Ok((None, reply.thinking))
-}
-
 async fn chat(config: &AiConfig, system: &str, user: &str) -> Result<ChatReply, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(90))
@@ -725,6 +696,7 @@ mod tests {
             started_at: None,
             snooze_until: None,
             created_at: "2026-11-01T10:00:00+08:00".into(),
+            completed_at: None,
             quadrant: None,
         }
     }

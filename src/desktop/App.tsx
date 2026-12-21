@@ -5,13 +5,13 @@ import { configureAutoSync, flushAutoSync } from "../autosync";
 import { Settings } from "../Settings";
 import { ProjectOverlays, Projects } from "../Projects";
 import { Notes } from "../Notes";
-import { Today } from "../Today";
+import { useDesk } from "./Desk";
+import "./desk.css";
 import { Todos } from "../Todos";
 import { Toolbox } from "../Toolbox";
 import type { Project } from "../types";
 import { ThemeToggle } from "../ThemeToggle";
 import { ErrorText, showToast } from "../widgets";
-import { fetchRailQuote, localQuoteOfDay, type Quote } from "../quotes";
 
 type Page = "today" | "todos" | "projects" | "notes" | "toolbox" | "settings";
 
@@ -44,25 +44,26 @@ export function DesktopApp() {
   const [focusSubId, setFocusSubId] = useState<number | null>(null);
   const [createProject, setCreateProject] = useState(false);
   const [deleteProject, setDeleteProject] = useState<Project | null>(null);
-  const [quote, setQuote] = useState<Quote>(() => localQuoteOfDay());
   const [signedIn, setSignedIn] = useState(false);
   const [accountName, setAccountName] = useState("");
   const [syncBusy, setSyncBusy] = useState(false);
 
   useEffect(() => {
-    void api.listProjects().then(setProjectRows).catch((reason) => setError(message(reason)));
+    void api
+      .listProjects()
+      .then(setProjectRows)
+      .catch((reason) => setError(message(reason)));
   }, [revision]);
 
   useEffect(() => {
-    void fetchRailQuote().then(setQuote);
-  }, []);
-
-  useEffect(() => {
-    void api.syncStatus().then((status) => {
-      setSignedIn(status.signedIn);
-      setAccountName(status.signedIn ? (status.displayName?.trim() || "") : "");
-      configureAutoSync(status.signedIn);
-    }).catch(() => {});
+    void api
+      .syncStatus()
+      .then((status) => {
+        setSignedIn(status.signedIn);
+        setAccountName(status.signedIn ? status.displayName?.trim() || "" : "");
+        configureAutoSync(status.signedIn);
+      })
+      .catch(() => {});
   }, [revision]);
 
   async function runRailSync() {
@@ -97,19 +98,23 @@ export function DesktopApp() {
     // 浏览器/窗口刷新时的兜底：尽可能在离开前同步一次。
     const onUnload = () => flushAutoSync();
     window.addEventListener("beforeunload", onUnload);
-    void listen<{ page: string; projectId: number | null; subprojectId: number | null }>("desk://open", (event) => {
-      const target = event.payload;
-      if (target.page === "todos") {
-        setPage("todos");
-        setFocusSubId(null);
-        return;
-      }
-      if (target.projectId == null) return;
-      setPage("projects");
-      setFocusSubId(target.subprojectId);
-      setProjectId(target.projectId);
-      setProjectTick((value) => value + 1);
-    }).then((fn) => {
+    void listen<{ page: string; projectId: number | null; subprojectId: number | null }>(
+      "desk://open",
+      (event) => {
+        const target = event.payload;
+        if (target.page === "todos") {
+          setTodoId(null);
+          setPage("todos");
+          setFocusSubId(null);
+          return;
+        }
+        if (target.projectId == null) return;
+        setPage("projects");
+        setFocusSubId(target.subprojectId);
+        setProjectId(target.projectId);
+        setProjectTick((value) => value + 1);
+      },
+    ).then((fn) => {
       unlistenOpen = fn;
     });
     return () => {
@@ -128,25 +133,133 @@ export function DesktopApp() {
     setProjectTick((value) => value + 1);
   }
 
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem("lf.mini") === "1");
+  const [todoId, setTodoId] = useState<number | null>(null);
+  const [waitingId, setWaitingId] = useState<number | null>(null);
+  const [noteId, setNoteId] = useState<number | null>(null);
+  const desk = useDesk(revision, projectRows, {
+    today: () => setPage("today"),
+    todo: (id) => {
+      setWaitingId(null);
+      setTodoId(id);
+      setPage("todos");
+    },
+    waiting: (id) => {
+      setTodoId(null);
+      setWaitingId(id);
+      setPage("todos");
+    },
+    project: openProject,
+    note: (id) => {
+      setNoteId(id);
+      setPage("notes");
+    },
+
+    create: () => setCreateProject(true),
+  });
+  function switchPage(id: Page) {
+    setWaitingId(null);
+    setTodoId(null);
+    setNoteId(null);
+    setFocusSubId(null);
+    if (id === "projects") setProjectId(null);
+    setPage(id);
+  }
+  const icons = {
+    today:
+      "M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0",
+    todos: "M4 5h16v15H4zM8 12l3 3 6-7",
+    projects: "M2 6h8l2 2h10v12H2zM2 10h20",
+    notes: "M5 3h14v18H5zM9 8h6M9 12h6M9 16h3",
+    settings: "M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z",
+    toolbox: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v6l4 2",
+  };
   function navButton(id: Page, label: string) {
     return (
-      <button key={id} type="button" className={page === id ? "active" : ""} onClick={() => setPage(id)}>
+      <button
+        key={id}
+        type="button"
+        className={page === id && (id !== "projects" || projectId === null) ? "active" : ""}
+        onClick={() => switchPage(id)}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden>
+          <path d={icons[id]} />
+        </svg>
         {label}
+        {id === "todos" && <small>{desk.count}</small>}
       </button>
     );
   }
 
   return (
-    <div className="app">
+    <div className={collapsed ? "app lf-app mini" : "app lf-app"}>
       <aside className="rail">
+        <div className="lf-brand">
+          <b>✓</b>Little Fun
+        </div>
+        <button className="lf-quick" onClick={() => desk.open("quick")}>
+          ＋　快速记录 <small>Ctrl K</small>
+        </button>
+        <nav className="nav">
+          <div className="nav-group">
+            {navButton("today", "今天")}
+            {navButton("todos", "待办")}
+            {navButton("projects", "项目")}
+            {navButton("notes", "笔记")}
+          </div>
+
+          <div className="nav-divider" role="separator" aria-hidden />
+
+          <div className="nav-group nav-group-projects">
+            <div className="nav-label-row">
+              <div className="nav-label">常用项目</div>
+              <button
+                type="button"
+                className="nav-add-icon"
+                aria-label="新建项目"
+                title="新建项目"
+                onClick={() => setCreateProject(true)}
+              >
+                <PlusIcon />
+              </button>
+            </div>
+            <div className="tree tree-flat nav-projects-scroll">
+              {desk.pinned.map((project) => (
+                <button
+                  key={project.id}
+                  type="button"
+                  className={
+                    page === "projects" && projectId === project.id ? "tree-project active" : "tree-project"
+                  }
+                  onClick={() => {
+                    setFocusSubId(null);
+                    setPage("projects");
+                    setProjectId(project.id);
+                    setProjectTick((value) => value + 1);
+                  }}
+                >
+                  <i
+                    className="lf-dot"
+                    style={{ background: ["#6285dd", "#e59a55", "#36a58b", "#ae83cc"][project.id % 4] }}
+                  />
+                  <span className="tree-name">{project.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="nav-divider" role="separator" aria-hidden />
+
+          <div className="nav-group nav-group-footer">
+            {navButton("toolbox", "工具集")}
+            <ThemeToggle />
+            {navButton("settings", "设置")}
+          </div>
+        </nav>
         <div className="brand account-chip">
           {signedIn ? (
             <div className="account-chip-row">
-              <button
-                type="button"
-                className="account-name-btn"
-                onClick={() => setPage("settings")}
-              >
+              <button type="button" className="account-name-btn" onClick={() => setPage("settings")}>
                 <strong className={accountName ? undefined : "is-empty"}>{accountName || "未设置"}</strong>
               </button>
               <button
@@ -167,83 +280,85 @@ export function DesktopApp() {
             </button>
           )}
         </div>
-        <nav className="nav">
-          <div className="nav-group">
-            <div className="nav-label">日常</div>
-            {navButton("today", "今天")}
-            {navButton("todos", "待办")}
-            {navButton("notes", "笔记")}
-            {navButton("toolbox", "工具集")}
-          </div>
-
-          <div className="nav-divider" role="separator" aria-hidden />
-
-          <div className="nav-group nav-group-projects">
-            <div className="nav-label-row">
-              <div className="nav-label">项目</div>
-              <button
-                type="button"
-                className="nav-add-icon"
-                aria-label="新建项目"
-                title="新建项目"
-                onClick={() => setCreateProject(true)}
-              >
-                <PlusIcon />
-              </button>
-            </div>
-            <div className="tree tree-flat nav-projects-scroll">
-              {projectRows.filter((project) => project.status !== "archived").map((project) => (
-                <button
-                  key={project.id}
-                  type="button"
-                  className={page === "projects" && projectId === project.id ? "tree-project active" : "tree-project"}
-                  onClick={() => { setFocusSubId(null); setPage("projects"); setProjectId(project.id); setProjectTick((value) => value + 1); }}
-                >
-                  <span className="tree-name">{project.name}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="nav-divider" role="separator" aria-hidden />
-
-          <div className="nav-group nav-group-footer">
-            <div className="nav-label">其他</div>
-            <ThemeToggle />
-            {navButton("settings", "设置")}
-          </div>
-        </nav>
-        <figure className="rail-quote">
-          <blockquote>{quote.text}</blockquote>
-          {quote.from ? <figcaption>{quote.from}</figcaption> : null}
-        </figure>
       </aside>
-      <main className={page === "notes" ? "main main-notes" : "main"}>
-        <ErrorText text={error} />
-        {page === "today" && <Today revision={revision} onOpen={openProject} onOpenTodos={() => setPage("todos")} />}
-        {page === "todos" && <Todos revision={revision} onOpen={openProject} />}
-        {page === "projects" && (
-          <Projects
-            revision={revision}
-            selectedId={projectId}
-            projectTick={projectTick}
-            focusSubId={focusSubId}
-            onFocusedSub={() => setFocusSubId(null)}
-            onAskDelete={setDeleteProject}
+      <div className="lf-body">
+        <div className="lf-bar">
+          <button
+            className="quiet"
+            aria-label="切换侧栏"
+            onClick={() => {
+              localStorage.setItem("lf.mini", collapsed ? "0" : "1");
+              setCollapsed(!collapsed);
+            }}
+          >
+            <svg viewBox="0 0 24 24">
+              <path d="M3 4h18v16H3zM9 4v16" />
+            </svg>
+          </button>
+          {page === "projects" && projectId !== null ? (
+            <button className="quiet" onClick={() => switchPage("projects")}>
+              ‹　全部项目
+            </button>
+          ) : (
+            "个人空间"
+          )}
+          <button className="quiet" onClick={() => desk.open("search")}>
+            <svg viewBox="0 0 24 24">
+              <path d="M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0m-2 6 6 6" />
+            </svg>{" "}
+            搜索
+          </button>
+          <button className="quiet" aria-label="快速记录" onClick={() => desk.open("quick")}>
+            ＋
+          </button>
+        </div>
+        <main key={page === "projects" ? "projects-" + projectId : page} className={page === "notes" ? "main main-notes" : "main"}>
+          <ErrorText text={error || desk.loadError} />
+          {page === "today" && desk.today()}
+          {page === "todos" && (
+            <Todos
+              revision={revision}
+              onOpen={openProject}
+              openTodoId={todoId}
+              onRequestOpenTodo={setTodoId}
+              onRequestCloseTodo={() => setTodoId(null)}
+              onFocusItem={desk.select}
+              todoPlan={{ ...desk.todoPlan, waitingId }}
+              key={waitingId}
+            />
+          )}
+          {page === "projects" && projectId === null && desk.overview()}
+          {page === "projects" && projectId !== null && (
+            <Projects
+              revision={revision}
+              selectedId={projectId}
+              projectTick={projectTick}
+              focusSubId={focusSubId}
+              onFocusedSub={() => setFocusSubId(null)}
+              onAskDelete={setDeleteProject}
+            />
+          )}
+          <ProjectOverlays
+            createOpen={createProject}
+            deleteTarget={deleteProject}
+            onCloseCreate={() => setCreateProject(false)}
+            onCloseDelete={() => setDeleteProject(null)}
+            onCreated={(project) => {
+              setProjectId(project.id);
+              setPage("projects");
+              setCreateProject(false);
+            }}
+            onDeleted={(id) => {
+              setProjectId((current) => (current === id ? null : current));
+              setDeleteProject(null);
+            }}
           />
-        )}
-        <ProjectOverlays
-          createOpen={createProject}
-          deleteTarget={deleteProject}
-          onCloseCreate={() => setCreateProject(false)}
-          onCloseDelete={() => setDeleteProject(null)}
-          onCreated={(project) => { setProjectId(project.id); setPage("projects"); setCreateProject(false); }}
-          onDeleted={(id) => { setProjectId((current) => current === id ? null : current); setDeleteProject(null); }}
-        />
-        {page === "notes" && <Notes />}
-        {page === "toolbox" && <Toolbox />}
-        {page === "settings" && <Settings revision={revision} />}
-      </main>
+          {page === "notes" && <Notes key={noteId} initialId={noteId} />}
+          {page === "toolbox" && <Toolbox />}
+          {page === "settings" && <Settings revision={revision} />}
+        </main>
+      </div>
+      {desk.dialogs()}
     </div>
   );
 }

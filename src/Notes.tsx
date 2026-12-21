@@ -187,7 +187,7 @@ function snippet(text: string, query: string) {
   return `${start > 0 ? "…" : ""}${clean.slice(start, end)}${end < clean.length ? "…" : ""}`;
 }
 
-export function Notes() {
+export function Notes({initialId}: {initialId?:number|null} = {}) {
   const [nodes, setNodes] = useState<NoteNode[]>([]);
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -315,7 +315,7 @@ export function Notes() {
           setExpanded(new Set());
         }
       }
-      const savedId = Number(localStorage.getItem(SELECT_KEY));
+      const savedId = initialId ?? Number(localStorage.getItem(SELECT_KEY));
       const saved = list.find((node) => node.id === savedId && node.kind === "note");
       const latest = list
         .filter((node) => node.kind === "note")

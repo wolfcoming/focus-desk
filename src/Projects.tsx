@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
+﻿import { type ReactNode, useLayoutEffect, useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { isAndroid } from "./android/platform";
 import { api, message } from "./api";
 import { ProjectBlocked } from "./ProjectBlocked";
@@ -20,6 +20,22 @@ const SUB_MODULE_CATALOG: {
   { id: "attachments", label: "附件", kinds: ["regular", "periodic"] },
   { id: "retrospect", label: "复盘", kinds: ["regular", "periodic"] },
 ];
+
+function SubOptions({ children }: { children: ReactNode }) {
+  if (isAndroid()) return <>{children}</>;
+  return <details className="lf-options"><summary>描述、优先级和截止时间</summary>{children}</details>;
+}
+
+const MODULE_HINTS: Record<SubprojectModuleId, string> = {
+  progress: "调整完成百分比，并记下这次做了什么。",
+  key_progress: "按时间串起重要节点，回看每一步的成果。",
+  daily_quota: "设置每日目标和单位，逐次打卡，查看最近几天的完成量。",
+  ideas: "把零散想法写成不同颜色的便签，拖动排布。",
+  todos: "把子任务拆成可以逐条勾选的行动。",
+  notes: "集中保存背景信息、会议纪要和需要反复查阅的细节。",
+  attachments: "收集网页链接和本地文件路径，随时打开参考资料。",
+  retrospect: "记录结果、遇到的问题和下次想尝试的做法。",
+};
 
 const QUOTA_STAR_LIMIT = 10;
 
@@ -322,6 +338,9 @@ export function Projects({
   const [ideaTags, setIdeaTags] = useState<IdeaTag[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const desktop = !isAndroid();
+  const listPosition = useRef(0);
+  const [tab, setTab] = useState<SubprojectModuleId | null>(null);
   const [createSub, setCreateSub] = useState(false);
   const [internalOpenSubId, setInternalOpenSubId] = useState<number | null>(null);
   const controlledSub = onRequestOpenSub != null;
@@ -435,7 +454,7 @@ export function Projects({
     if (controlledSub) return;
     if (focusSubId != null) return;
     setInternalOpenSubId(null);
-  }, [selectedId, projectTick, controlledSub, focusSubId]);
+  }, [selectedId, projectTick, controlledSub]);
 
   useEffect(() => {
     if (!controlledTodo) {
@@ -447,7 +466,7 @@ export function Projects({
   useEffect(() => {
     if (focusSubId == null) return;
     const target = subs.find((sub) => sub.id === focusSubId);
-    if (!target) return;
+    if (!target || target.projectId !== selectedId) return;
     if (controlledSub) {
       syncInfoDrafts(target);
       onFocusedSub?.();
@@ -504,6 +523,8 @@ export function Projects({
   }
 
   function openSub(sub: Subproject) {
+    setTab(null);
+    if (desktop) setTodoDoneOpen(false);
     setError("");
     if (!controlledTodo) {
       setInternalOpenTodoId(null);
@@ -550,6 +571,7 @@ export function Projects({
   }
 
   useEffect(() => {
+    listPosition.current = 0;
     setEditingProject(false);
     setDoneOpen(false);
     setLogsOpen(false);
@@ -813,7 +835,7 @@ export function Projects({
             <div className="progress-status">
               <Field label="状态">
                 <select disabled value="doing" aria-hidden>
-                  <option>进行中</option>
+                  <option value="doing">进行中</option>
                 </select>
               </Field>
               <PercentSlider value={36} onChange={() => {}} onCommit={() => {}} />
@@ -836,14 +858,14 @@ export function Projects({
             <div className="progress-chain-item">
               <span className="progress-step">
                 <span className="progress-step-time">昨天</span>
-                <span className="progress-step-body">对齐了范围</span>
+                <span className="progress-step-body">确认首页布局</span>
               </span>
             </div>
             <div className="progress-chain-item">
               <span className="progress-arrow" aria-hidden>→</span>
               <span className="progress-step">
                 <span className="progress-step-time">今天</span>
-                <span className="progress-step-body">推进到下一里程碑</span>
+                <span className="progress-step-body">交付设计稿</span>
               </span>
             </div>
           </div>
@@ -864,10 +886,13 @@ export function Projects({
           </div>
           <div className="idea-board module-preview-board" aria-hidden>
             <div className="idea-card idea-color-soft" style={{ left: "18%", top: "28%" }}>
-              <span className="idea-card-body">一个切入点</span>
+              <span className="idea-card-body">首屏突出搜索</span>
             </div>
             <div className="idea-card idea-color-amber" style={{ left: "58%", top: "42%" }}>
-              <span className="idea-card-body">可再挖深</span>
+              <span className="idea-card-body">试试深色背景</span>
+            </div>
+            <div className="idea-card idea-color-mint" style={{ left: "35%", top: "73%" }}>
+              <span className="idea-card-body">补一版手机稿</span>
             </div>
           </div>
         </>
@@ -904,7 +929,7 @@ export function Projects({
             <h2>备注</h2>
             <span className="section-edit">修改</span>
           </div>
-          <div className="module-readonly">方案要点、临时链接、会议纪要…</div>
+          <div className="module-readonly">周一评审记录：首屏只保留一个主要按钮。手机端先展示产品截图，文案控制在两行内。</div>
         </>
       );
     }
@@ -962,7 +987,7 @@ export function Projects({
           <h2>复盘</h2>
           <span className="section-edit">填写</span>
         </div>
-        <div className="module-readonly is-empty">暂无内容</div>
+        <div className="module-readonly">这次先用草图确认了布局，减少了返工。手机端适配比预计多用了一天，下次提前验证小屏效果。</div>
       </>
     );
   }
@@ -1021,12 +1046,27 @@ export function Projects({
       closeModulePicker();
       return;
     }
+    setTab(moduleId);
     saveSubModules(sub, [...currentModules, moduleId]);
   }
 
   const mine = current ? subs.filter((sub) => sub.projectId === current.id) : [];
   const opened = mine.find((sub) => sub.id === openSubId) ?? null;
+  useLayoutEffect(() => {
+    if (!desktop) return;
+    const main = document.querySelector(".lf-body > main");
+    if (main) main.scrollTop = openSubId != null || activeTodoId != null ? 0 : listPosition.current;
+  }, [desktop, openSubId, activeTodoId, quotaHistoryOpen]);
+
   const openedModules = opened ? subModules(opened) : [];
+  const notStarted = desktop && opened?.progress === "not_started" && opened.kind !== "periodic";
+  const facts = !opened ? [] : !desktop ? subDetailFacts(opened)
+    : opened.kind === "periodic" ? [repeatLabel(opened.repeatDays), opened.remindAt].filter(Boolean)
+    : opened.dueAt ? ["截止 " + when(opened.dueAt)] : [];
+  const preferred = opened?.kind === "periodic" && openedModules.includes("daily_quota")
+    ? "daily_quota" : openedModules.includes("todos") ? "todos" : openedModules[0];
+  const activeTab = tab && openedModules.includes(tab) ? tab : preferred;
+  const tabs = [...openedModules].sort((a,b) => Number(b === preferred) - Number(a === preferred));
   const availableModules = opened
     ? SUB_MODULE_CATALOG.filter((item) => {
       const kind = opened.kind === "periodic" ? "periodic" : "regular";
@@ -1034,8 +1074,14 @@ export function Projects({
     })
     : [];
 
+  const moduleChoices = SUB_MODULE_CATALOG.filter(m =>
+    m.kinds.includes(opened?.kind === "periodic" ? "periodic" : "regular"));
+  const preview = moduleChoices.find(m => m.id === previewModuleId)
+    ?? availableModules[0] ?? moduleChoices.find(m => m.id === activeTab) ?? moduleChoices[0];
+  const installed = openedModules.includes(preview.id);
+
   function moduleHideButton(moduleId: SubprojectModuleId) {
-    if (!opened) return null;
+    if (!opened || desktop) return null;
     return (
       <button
         type="button"
@@ -1081,7 +1127,49 @@ export function Projects({
     void run(() => api.reorderSubprojects(current.id, ordered));
   }
 
+  const pendingBySub = new Map<number, number>();
+  for (const todo of todos) {
+    if (todo.subprojectId != null && todo.status !== "done") {
+      pendingBySub.set(todo.subprojectId, (pendingBySub.get(todo.subprojectId) ?? 0) + 1);
+    }
+  }
+
   function renderSubRows(list: Subproject[], canPin: boolean) {
+    if (desktop) return list.map((sub, index) => {
+      const periodic = sub.kind === "periodic";
+      const state = periodic ? (sub.status === "paused" ? "paused" : "repeat")
+        : progressOf(sub) === "doing" && sub.status === "paused" ? "paused" : progressOf(sub);
+      const count = pendingBySub.get(sub.id) ?? 0;
+      const date = periodic ? repeatLabel(sub.repeatDays) : sub.dueAt ? when(sub.dueAt) : "";
+      return (
+        <div key={sub.id} className={"lf-sub lf-state-" + state}>
+          <button className="lf-sub-open" onClick={event => {
+            listPosition.current = event.currentTarget.closest("main")?.scrollTop ?? 0;
+            openSub(sub);
+          }}>
+            <span className="lf-state" aria-hidden>{state === "done" ? "✓" : periodic ? "↻" : ""}</span>
+            <span className="lf-sub-name">{sub.name}</span>
+            {count > 0 && <small>{count} 待办</small>}
+          </button>
+          {canPin && index > 0 && <button className="quiet lf-pin" disabled={busy} onClick={() => pinSubTop(list, sub.id)}>置顶</button>}
+          <small>{date}</small>
+          <select value={state} aria-label={sub.name + " 状态"} disabled={busy}
+            onChange={event => {
+              const next = event.target.value;
+              void run(() => periodic || next === "paused"
+                ? api.setSubprojectStatus(sub.id, next === "repeat" ? "active" : "paused", null)
+                : api.setSubprojectProgress(sub.id, next, next === "doing" ? sub.progressPercent : null, null));
+            }}>
+            {periodic ? <option value="repeat">重复中</option> : <>
+              <option value="not_started">未开始</option>
+              <option value="doing">{state === "doing" && sub.progressPercent != null ? sub.progressPercent + "%" : "进行中"}</option>
+              <option value="done">已完成</option>
+            </>}
+            {(periodic || state === "doing" || state === "paused") && <option value="paused">已暂停</option>}
+          </select>
+        </div>
+      );
+    });
     return (
       <div className="list">
         {list.map((sub, index) => {
@@ -1379,7 +1467,7 @@ export function Projects({
         </>
       )}
       {current && !opened && (
-        <div className="project-page">
+        <div className="project-page lf-project">
           <header className="project-header">
             <div className="project-header-top">
               <div className="project-heading">
@@ -1404,11 +1492,7 @@ export function Projects({
                   </button>
                 )}
               </div>
-              {!isAndroid() && (
-                <div className="actions project-header-actions">
-                  <button type="button" className="quiet project-delete" onClick={() => onAskDelete(current)}>删除项目</button>
-                </div>
-              )}
+              {desktop && !editingProject && <button className="primary" onClick={openCreate}>＋ 新子任务</button>}
             </div>
             {editingProject ? (
               <form
@@ -1449,12 +1533,13 @@ export function Projects({
                   >
                     取消
                   </button>
+                  {desktop && <button type="button" className="quiet tree-delete" onClick={() => onAskDelete(current)}>删除项目</button>}
                   <button className="primary" type="submit" disabled={busy || !projectNameDraft.trim()}>
                     保存
                   </button>
                 </div>
               </form>
-            ) : (
+            ) : desktop ? null : (
               <>
                 <p className="lead">{current.outcome || "还没有写描述。"}</p>
                 <div className="facts">
@@ -1468,18 +1553,19 @@ export function Projects({
             <ErrorText text={error} />
           </header>
 
+
           <section className="project-section">
-            <div className="section-head">
+            {!desktop && <div className="section-head">
               <h2>子任务</h2>
               <span className="section-count">{mine.length}</span>
-            </div>
+            </div>}
             {mine.length === 0 ? (
               <Empty text="还没有子任务。" />
             ) : (
               <>
                 <div className="sub-group">
-                  <div className="sub-group-label">未完成 · {activeMine.length}</div>
-                  {activeMine.length === 0 ? <Empty text="没有未完成的子任务。" /> : renderSubRows(activeMine, true)}
+                  {!desktop && <div className="sub-group-label">未完成 · {activeMine.length}</div>}
+                  {!desktop && activeMine.length === 0 ? <Empty text="没有未完成的子任务。" /> : renderSubRows(activeMine, true)}
                 </div>
                 {doneMine.length > 0 && (
                   <div className="sub-group">
@@ -1497,18 +1583,18 @@ export function Projects({
                 )}
               </>
             )}
-            <button type="button" className="add-inline" onClick={openCreate}>+ 新建子任务</button>
+            {!desktop && <button type="button" className="add-inline" onClick={openCreate}>+ 新建子任务</button>}
           </section>
 
-          <section className="project-section">
+          {!desktop && <section className="project-section">
             <div className="section-head">
               <h2>待办</h2>
               <span className="section-count">{projectTodos.filter((item) => item.status !== "done").length}</span>
             </div>
             {renderTodoList(projectTodos, "还没有挂在本项目的待办。")}
-          </section>
+          </section>}
 
-          <ProjectBlocked projectId={current.id} revision={revision} />
+          {!desktop && <ProjectBlocked projectId={current.id} revision={revision} />}
           {isAndroid() && (
             <div className="project-danger-zone">
               <button type="button" className="quiet project-delete" onClick={() => onAskDelete(current)}>
@@ -1582,14 +1668,14 @@ export function Projects({
                 <h1>{opened.name}</h1>
                 <span
                   className={`status-chip status-${
-                    opened.status === "paused"
+                    notStarted ? "not_started" : opened.status === "paused"
                       ? "paused"
                       : opened.kind === "periodic"
                         ? "periodic"
                         : progressOf(opened)
                   }`}
                 >
-                  {opened.status === "paused"
+                  {notStarted ? "未开始" : opened.status === "paused"
                     ? "暂停"
                     : opened.kind === "periodic"
                       ? "周期性"
@@ -1621,7 +1707,7 @@ export function Projects({
                       });
                     }}
                   >
-                    继续进行
+                    {notStarted ? "开始" : "继续进行"}
                   </button>
                 )}
                 {opened.status === "active" && (
@@ -1632,7 +1718,7 @@ export function Projects({
                 {!editingInfo && (
                   <button type="button" className="quiet" onClick={beginEditInfo}>修改</button>
                 )}
-                <button type="button" className="quiet tree-delete" onClick={() => { setError(""); setDeleteSub(opened); }}>删除</button>
+                {(!desktop || editingInfo) && <button type="button" className="quiet tree-delete" onClick={() => { setError(""); setDeleteSub(opened); }}>删除</button>}
               </div>
             </div>
             {editingInfo ? (
@@ -1745,13 +1831,13 @@ export function Projects({
               <>
                 {opened.description.trim() ? (
                   <p className="project-desc">{opened.description}</p>
-                ) : (
+                ) : desktop ? null : (
                   <button type="button" className="quiet add-desc" onClick={beginEditInfo}>
                     添加描述
                   </button>
                 )}
                 <div className="facts">
-                  {subDetailFacts(opened).map((fact) => (
+                  {facts.map((fact) => (
                     <span key={fact}>{fact}</span>
                   ))}
                 </div>
@@ -1760,7 +1846,51 @@ export function Projects({
             <ErrorText text={error} />
           </header>
 
-          {openedModules.map((moduleId) => {
+          {desktop && (
+            <div className="lf-tabs" role="group" aria-label="子任务内容">
+              {tabs.map(id => (
+                <button key={id} aria-pressed={id === activeTab} onClick={() => { setTab(id); closeModulePicker(); }}>
+                  {SUB_MODULE_CATALOG.find(m => m.id === id)?.label}
+                  {id === "todos" && subTodos.some(t => t.status !== "done") && <small> {subTodos.filter(t => t.status !== "done").length}</small>}
+                </button>
+              ))}
+              <button className="lf-customize" aria-label="管理模块" title="预览与管理模块" onClick={() => { setError(""); setModulePickerOpen(true); }}>＋ 模块</button>
+            </div>
+          )}
+          {desktop && modulePickerOpen && (
+            <Dialog title="管理模块" onClose={closeModulePicker}>
+              <div className="lf-module-browser">
+                <div className="lf-modules" role="group" aria-label="选择模块预览">
+                  {moduleChoices.map(m => (
+                    <button type="button" key={m.id} aria-pressed={m.id === preview.id}
+                      disabled={busy} onClick={() => setPreviewModuleId(m.id)}>
+                      {m.label}
+                      {openedModules.includes(m.id) && <small aria-label="已添加">✓</small>}
+                    </button>
+                  ))}
+                </div>
+                <div className="lf-example">
+                  <div className="lf-example-heading" aria-live="polite">
+                    <strong>{preview.label}</strong><small>示例预览</small>
+                  </div>
+                  <p>{MODULE_HINTS[preview.id]}</p>
+                  <div className="module-preview" inert key={preview.id}>
+                    {renderModulePreview(preview.id)}
+                  </div>
+                  <ErrorText text={error} />
+                </div>
+              </div>
+              <div className="lf-module-actions">
+                <small>{installed ? "已添加，隐藏后仍保留内容" : "示例内容不会写入子任务"}</small>
+                <button type="button" className="quiet" onClick={closeModulePicker}>关闭</button>
+                <button type="button" className={installed ? "" : "primary"} disabled={busy}
+                  onClick={() => installed ? removeSubModule(opened, preview.id) : addSubModule(opened, preview.id)}>
+                  {busy ? "保存中…" : installed ? "隐藏模块" : "添加模块"}
+                </button>
+              </div>
+            </Dialog>
+          )}
+          {openedModules.filter(id => !desktop || id === activeTab).map((moduleId) => {
             if (moduleId === "progress") {
               return (
                 <section className="project-section module-section" key={moduleId}>
@@ -2068,7 +2198,7 @@ export function Projects({
                 <section className="project-section module-section" key={moduleId}>
                   <div className="section-head">
                     <h2>待办</h2>
-                    <span className="section-count">{openTodoCount}</span>
+                    {!desktop && <span className="section-count">{openTodoCount}</span>}
                     {moduleHideButton("todos")}
                   </div>
                   <form
@@ -2112,7 +2242,7 @@ export function Projects({
                       </button>
                     </div>
                   </form>
-                  {renderTodoList(subTodos, "还没有挂在这条子任务上的待办。")}
+                  {(!desktop || subTodos.length > 0) && renderTodoList(subTodos, "还没有挂在这条子任务上的待办。")}
                 </section>
               );
             }
@@ -2509,10 +2639,10 @@ export function Projects({
           })}
 
           {openedModules.length === 0 && (
-            <p className="module-empty-hint">点击下方添加模块，来定制化您的任务面板～</p>
+            <p className="module-empty-hint">{desktop ? "点击「＋ 模块」预览并添加内容。" : "点击下方添加模块，来定制化您的任务面板～"}</p>
           )}
 
-          {availableModules.length > 0 && (
+          {!desktop && availableModules.length > 0 && (
             <div
               className="module-add-bar"
               onMouseLeave={() => {
@@ -2645,7 +2775,7 @@ export function Projects({
       )}
       {createSub && current && (
         <Dialog title="新建子任务" onClose={() => setCreateSub(false)}>
-          <form className="stack" onSubmit={(event) => {
+          <form className="stack lf-new-sub" onSubmit={(event) => {
             event.preventDefault();
             void run(async () => {
               const quadrant = parseQuadrant(subForm.quadrant);
@@ -2674,6 +2804,7 @@ export function Projects({
             {subForm.kind === "regular" ? (
               <>
                 <Field label="名称"><input autoFocus value={subForm.name} onChange={(event) => setSubForm({ ...subForm, name: event.target.value })} /></Field>
+                <SubOptions>
                 <Field label="任务描述">
                   <textarea
                     rows={3}
@@ -2690,6 +2821,7 @@ export function Projects({
                   </select>
                 </Field>
                 <DateTimeField label="截止时间，可空" value={subForm.dueAt} emptyText="未设置，点这里选择" onChange={(dueAt) => setSubForm({ ...subForm, dueAt })} />
+                </SubOptions>
               </>
             ) : (
               <>
@@ -2715,7 +2847,7 @@ export function Projects({
             <ErrorText text={error} />
             <div className="actions">
               <button type="button" className="quiet" onClick={() => setCreateSub(false)}>取消</button>
-              <button className="primary" type="submit" disabled={busy}>{busy ? "正在建立…" : "建立"}</button>
+              <button className="primary" type="submit" disabled={busy || !subForm.name.trim()}>{busy ? "正在建立…" : "建立"}</button>
             </div>
           </form>
         </Dialog>

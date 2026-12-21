@@ -8,25 +8,11 @@ use tauri_plugin_notification::NotificationExt;
 
 use crate::ai;
 use crate::db::{self, Item, ItemDraft, NewProject, NewSubproject, ReminderView};
-use crate::judge::{self, JudgeInput, Verdict};
 use crate::schedule;
-use crate::timeutil::parse_stored;
 
 pub struct AppData {
     pub db_path: PathBuf,
     pub sync_gate: tauri::async_runtime::Mutex<()>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct JudgmentView {
-    pub matched_item_id: Option<i64>,
-    pub matched_title: Option<String>,
-    pub verdict: Verdict,
-    pub reason: String,
-    pub snooze_min: i64,
-    pub match_source: String,
-    pub thinking: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -492,18 +478,6 @@ pub fn delete_subproject(state: State<'_, AppData>, id: i64) -> Result<(), Strin
 }
 
 #[tauri::command]
-pub fn capture(state: State<'_, AppData>, title: String) -> Result<Item, String> {
-    let conn = connection(&state)?;
-    db::capture(&conn, &title)
-}
-
-#[tauri::command]
-pub fn capture_inbox(state: State<'_, AppData>, title: String) -> Result<Item, String> {
-    let conn = connection(&state)?;
-    db::capture_inbox(&conn, &title)
-}
-
-#[tauri::command]
 pub fn save_item(state: State<'_, AppData>, draft: ItemDraft) -> Result<Item, String> {
     let conn = connection(&state)?;
     db::save_item(&conn, &draft)
@@ -548,12 +522,6 @@ pub fn drop_item(app: AppHandle, state: State<'_, AppData>, id: i64) -> Result<(
         dismiss_reminder_window(&app);
     }
     Ok(())
-}
-
-#[tauri::command]
-pub fn start_item(state: State<'_, AppData>, id: i64) -> Result<Item, String> {
-    let conn = connection(&state)?;
-    db::start_item(&conn, id)
 }
 
 #[tauri::command]
@@ -677,36 +645,6 @@ pub fn active_reminder(state: State<'_, AppData>) -> Result<Option<ReminderView>
     schedule::pending(&state.db_path)
 }
 
-#[tauri::command]
-pub async fn preview_judgment(
-    state: State<'_, AppData>,
-    text: String,
-) -> Result<JudgmentView, String> {
-    let (view, _) = judge_reminder(&state, &text).await?;
-    Ok(view)
-}
-
-#[tauri::command]
-pub async fn resolve_reminder(
-    app: AppHandle,
-    state: State<'_, AppData>,
-    text: String,
-    follow: bool,
-) -> Result<JudgmentView, String> {
-    let (view, judgment) = judge_reminder(&state, &text).await?;
-    let conn = connection(&state)?;
-    db::apply_resolution(
-        &conn,
-        &text,
-        follow,
-        view.matched_item_id,
-        &view.match_source,
-        &judgment,
-    )?;
-    let _ = app.emit("desk://changed", ());
-    Ok(view)
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReminderTargetView {
@@ -772,21 +710,6 @@ pub fn resolve_stall(
 }
 
 #[tauri::command]
-pub fn check_reminders(
-    app: AppHandle,
-    state: State<'_, AppData>,
-) -> Result<Option<ReminderView>, String> {
-    let outcome = schedule::scan(&state.db_path)?;
-    let reminder = match &outcome {
-        schedule::ScanOutcome::Fire(reminder) => Some(reminder.clone()),
-        schedule::ScanOutcome::Unchanged => schedule::pending(&state.db_path)?,
-        schedule::ScanOutcome::Idle => None,
-    };
-    apply_scan_outcome(&app, outcome);
-    Ok(reminder)
-}
-
-#[tauri::command]
 pub async fn test_ai_connection(
     state: State<'_, AppData>,
     base_url: Option<String>,
@@ -844,92 +767,8 @@ pub async fn ai_follow_up_lines(
 }
 
 #[tauri::command]
-pub fn load_demo(app: AppHandle, state: State<'_, AppData>) -> Result<(), String> {
-    let conn = connection(&state)?;
-    db::load_demo(&conn)?;
-    let _ = app.emit("desk://changed", ());
-    Ok(())
-}
-
-async fn judge_reminder(
-    state: &State<'_, AppData>,
-    text: &str,
-) -> Result<(JudgmentView, judge::Judgment), String> {
-    let (items, config) = {
-        let conn = connection(state)?;
-        if db::load_reminder(&conn)?.is_none() {
-            return Err("没有进行中的提醒".into());
-        }
-        (db::work_items(&conn)?, ai::load_config(&conn)?)
-    };
-    let (ai_id, attempted, thinking) = match config.as_ref() {
-        Some(config) => match ai::match_id(config, text, &items).await {
-            Ok((id, thinking)) => (id, true, thinking),
-            Err(err) => {
-                eprintln!("ai match: {err}");
-                (None, false, None)
-            }
-        },
-        None => (None, false, None),
-    };
-    let conn = connection(state)?;
-    let reminder = db::load_reminder(&conn)?.ok_or("没有进行中的提醒")?;
-    let matched = if let Some(id) = ai_id {
-        db::get_item(&conn, id).ok()
-    } else {
-        db::lexical_match(&conn, text)?
-    };
-    let current = match &matched {
-        Some(item) => Some(db::current_work(&conn, item)?),
-        None => None,
-    };
-    let already_on_it = matched
-        .as_ref()
-        .and_then(|item| reminder.item_id.map(|id| item.id == id))
-        .unwrap_or(false);
-    let incoming_due = reminder.item_id.and_then(|id| {
-        db::get_item(&conn, id).ok().and_then(|item| {
-            item.due_at
-                .as_deref()
-                .and_then(parse_stored)
-                .or_else(|| item.follow_up_at.as_deref().and_then(parse_stored))
-        })
-    });
-    let judgment = judge::judge(JudgeInput {
-        class: reminder.class,
-        incoming_due,
-        current,
-        already_on_it,
-    });
-    let view = JudgmentView {
-        matched_item_id: matched.as_ref().map(|item| item.id),
-        matched_title: matched.as_ref().map(|item| item.title.clone()),
-        verdict: judgment.verdict,
-        reason: judgment.reason.clone(),
-        snooze_min: judgment.snooze_min,
-        match_source: if attempted {
-            "ai".into()
-        } else {
-            "rules".into()
-        },
-        thinking,
-    };
-    Ok((view, judgment))
-}
-
-#[tauri::command]
 pub fn get_sync_status(state: State<'_, AppData>) -> Result<crate::sync::SyncStatusView, String> {
     let conn = connection(&state)?;
-    crate::sync::status(&conn)
-}
-
-#[tauri::command]
-pub fn set_sync_base_url(
-    state: State<'_, AppData>,
-    base_url: String,
-) -> Result<crate::sync::SyncStatusView, String> {
-    let conn = connection(&state)?;
-    crate::sync::set_base_url(&conn, &base_url)?;
     crate::sync::status(&conn)
 }
 

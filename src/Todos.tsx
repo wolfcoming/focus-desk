@@ -1,3 +1,4 @@
+import { TodoList, type TodoPlan, type Filter } from "./desktop/TodoList";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isAndroid } from "./android/platform";
 import { api, message } from "./api";
@@ -93,15 +94,8 @@ function groupOpenTodosByCreatedDate(todos: Item[]): TodoDateGroup[] {
     }));
 }
 
-function TrashIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4 7h16M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7M6.5 7l.8 12a1.5 1.5 0 0 0 1.5 1.4h6.4a1.5 1.5 0 0 0 1.5-1.4l.8-12M10 11v6M14 11v6" />
-    </svg>
-  );
-}
 
-const emptyDraft = (title = "", id: number | null = null): ItemDraft => ({
+export const emptyDraft = (title = "", id: number | null = null): ItemDraft => ({
   id,
   kind: "todo",
   title,
@@ -148,6 +142,8 @@ function detailFromItem(item: Item): TodoDetailForm {
 }
 
 export function Todos({
+  onFocusItem,
+  todoPlan,
   revision,
   onOpen,
   openTodoId = null,
@@ -157,11 +153,14 @@ export function Todos({
 }: {
   revision: number;
   onOpen: (projectId: number) => void;
+  todoPlan?: TodoPlan;
+  onFocusItem?: (item: Item) => void;
   openTodoId?: number | null;
   onRequestOpenTodo?: (id: number) => void;
   onRequestCloseTodo?: () => void;
   chromeBack?: boolean;
 }) {
+  const [filter,setFilter]=useState<Filter>(todoPlan?.waitingId ? "等待" : "全部");
   const [todos, setTodos] = useState<Item[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [subs, setSubs] = useState<Subproject[]>([]);
@@ -368,7 +367,7 @@ export function Todos({
     setInternalOpenId(null);
   }
 
-  async function saveDetail() {
+  async function saveDetail(arrangement: FormDataEntryValue | null) {
     if (!opened || !detail) return;
     const nextTitle = detail.title.trim();
     if (!nextTitle || busy) return;
@@ -393,6 +392,9 @@ export function Todos({
         waitingOn: null,
         followUpAt: detail.remindAt,
       });
+      if (typeof arrangement === "string" && todoPlan && arrangement !== todoPlan.arranged(opened)) {
+        todoPlan.schedule(opened, arrangement);
+      }
       window.dispatchEvent(new Event("desk-changed"));
       await load();
       setError("");
@@ -557,7 +559,7 @@ export function Todos({
               className="stack detail-form"
               onSubmit={(event) => {
                 event.preventDefault();
-                void saveDetail();
+                void saveDetail(new FormData(event.currentTarget).get("arrangement"));
               }}
             >
               <Field label="标题">
@@ -566,6 +568,15 @@ export function Todos({
                   onChange={(event) => setDetail({ ...detail, title: event.target.value })}
                 />
               </Field>
+              {!mobile && todoPlan && !openedDone && (
+                <Field label="安排">
+                  <select name="arrangement" key={opened.id + ":" + todoPlan.arranged(opened)} defaultValue={todoPlan.arranged(opened)}>
+                    <option value="">稍后</option>
+                    <option value={shiftDayKey(0)}>今天</option>
+                    <option value={shiftDayKey(1)}>明天</option>
+                  </select>
+                </Field>
+              )}
               <Field label="备注，可空">
                 <textarea
                   rows={3}
@@ -728,7 +739,7 @@ export function Todos({
   function renderTodoRow(item: Item): ReactNode {
     const done = item.status === "done";
     const affil = affiliationLabel(item);
-    const loose = !done && item.projectId == null && item.subprojectId == null;
+
     const offset = mobile && swipeId === item.id ? swipeX : 0;
     const rowBody = (
       <>
@@ -737,7 +748,7 @@ export function Todos({
             type="checkbox"
             checked={done}
             aria-label={`完成 ${item.title}`}
-            onChange={(event) => void run(() => api.setTodoDone(item.id, event.target.checked))}
+            onChange={(event) => void run(async () => { await api.setTodoDone(item.id, event.target.checked); window.dispatchEvent(new Event("desk-changed")); })}
           />
           <div className="todo-body">
             <button
@@ -779,36 +790,8 @@ export function Todos({
             )}
           </div>
         </div>
-        {!mobile && (
-          <div className="todo-row-actions">
-            {loose && (
-              <button type="button" className="quiet todo-link-btn" disabled={busyId != null} onClick={() => { setError(""); setLinkTarget(item); }}>
-                关联
-              </button>
-            )}
-            <button
-              type="button"
-              className="todo-drop-btn"
-              title="丢掉这条待办"
-              aria-label="丢掉这条待办"
-              onClick={() => void run(async () => {
-                await api.dropItem(item.id);
-                window.dispatchEvent(new Event("desk-changed"));
-              })}
-            >
-              <TrashIcon />
-            </button>
-          </div>
-        )}
       </>
     );
-    if (!mobile) {
-      return (
-        <article className={done ? "row todo-row done" : "row todo-row"} key={item.id}>
-          {rowBody}
-        </article>
-      );
-    }
     return (
       <article className={done ? "todo-swipe-row done" : "todo-swipe-row"} key={item.id}>
         <div className="todo-swipe-actions" aria-hidden={offset > -40}>
@@ -943,33 +926,24 @@ export function Todos({
     </form>
   );
 
-  const doneCount = doneTodos.length;
-  const totalCount = openCount + doneCount;
-  const completedPercent = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
-
   return (
     <section className={mobile ? "todos-page-mobile" : "todos-page-desktop"}>
-      <div className="todos-heading">
-        <div>
-          <h1>待办</h1>
-          <p className="lead todos-lead">
-            {mobile ? "勾选即完成。点右下角加号添加。" : "轻量勾选清单：勾选即完成；未挂靠的可关联到项目，或整理成任务 / 阻塞项。"}
-          </p>
-        </div>
-        {!mobile && totalCount > 0 && (
-          <div className="todos-progress" role="img" aria-label={`已完成 ${doneCount} 条，共 ${totalCount} 条`}>
-            <div className="todos-progress-ring" style={{ background: `conic-gradient(var(--accent) ${completedPercent}%, var(--line) 0)` }}>
-              <span>{completedPercent}%</span>
-            </div>
-            <div className="todos-progress-text">
-              <strong>{doneCount}<span>/{totalCount}</span></strong>
-              <span>已完成</span>
-            </div>
+      {mobile ? (
+        <div className="todos-heading">
+          <div>
+            <h1>待办</h1>
+            <p className="lead todos-lead">勾选即完成。点右下角加号添加。</p>
           </div>
-        )}
-      </div>
+        </div>
+      ) : todoPlan && onFocusItem && (
+        <TodoList
+          todos={todos} projects={projects} subs={subs} plan={todoPlan}
+          filter={filter} setFilter={setFilter}
+          focus={onFocusItem} open={openTodo} project={onOpen} draft={emptyDraft}
+          link={(item) => { setError(""); setLinkTarget(item); }}
+        />
+      )}
       <ErrorText text={error} />
-      {!mobile && <div className="todos-compose-plate">{composeForm}</div>}
       {mobile && showCompose && (
         <div className="android-sheet-backdrop" role="presentation" onClick={closeCompose}>
           <div
@@ -1037,8 +1011,8 @@ export function Todos({
           </div>
         </div>
       )}
-      {todos.length === 0 && <Empty text={mobile ? "还没有待办。点右下角加号写一条。" : "还没有待办。写一条，勾选就完事。"} />}
-      {todos.length > 0 && (
+      {mobile && todos.length === 0 && <Empty text="还没有待办。点右下角加号写一条。" />}
+      {mobile && todos.length > 0 && (
         <div className="todo-status-groups">
           <div className="todo-status-group">
             <button
