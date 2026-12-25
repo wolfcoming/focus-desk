@@ -1,6 +1,117 @@
-.desk-tools .lf-tabs {
-  margin: 16px 0 24px;
-  gap: 26px;
+.tool-home {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr));
+  gap: 18px;
+  margin-top: 26px;
+}
+.lf-app .tool-tile {
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  justify-content: flex-start;
+  text-align: left;
+  padding: 22px;
+  min-width: 0;
+  border: 1px solid var(--line-soft);
+  border-radius: 16px;
+  background: var(--surface-bright);
+  color: var(--ink);
+  box-shadow: 0 3px 12px #172f5406;
+  transition:
+    box-shadow 0.16s,
+    border-color 0.16s;
+}
+.lf-app button.tool-tile:hover {
+  border-color: var(--accent-deep);
+  box-shadow: 0 6px 20px #315fca13;
+}
+.tile-art {
+  width: 56px;
+  height: 56px;
+  position: relative;
+  margin: 0 0 18px -4px;
+  filter: drop-shadow(0 3px 3px #31426c18);
+}
+.tile-paper:before {
+  content: "";
+  position: absolute;
+  inset: 10px 5px 3px 6px;
+  background: linear-gradient(135deg, #ffefae, #ffda76);
+  border-radius: 2px 2px 12px 2px;
+  transform: rotate(7deg);
+}
+.tile-paper:after {
+  content: "";
+  position: absolute;
+  width: 18px;
+  height: 26px;
+  left: 22px;
+  background: url("./pushpin.svg") center/contain no-repeat;
+}
+.tool-tile strong {
+  font-size: 17px;
+  font-weight: 600;
+  margin-bottom: 5px;
+}
+.tool-tile span:not(.tile-art),
+.tool-tile footer {
+  color: var(--ink-faint);
+  font-size: 13px;
+  font-weight: 400;
+}
+.tool-tile footer {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 22px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
+  min-height: 48px;
+}
+.tool-tile footer i,
+.tool-tile footer .primary {
+  margin-left: auto;
+}
+.tool-tile footer i {
+  font: 20px sans-serif;
+  color: var(--accent-deep);
+}
+.tool-tile footer b {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.lf-app .tool-tile footer button {
+  padding: 5px 8px;
+  min-height: 30px;
+  font-size: 13px;
+}
+.lf-app .tool-tile footer button.primary {
+  padding-inline: 13px;
+}
+.lf-app .tool-back {
+  margin: 0 0 20px;
+  padding-left: 0;
+  color: var(--ink-faint);
+}
+.lf-app .desk-tools .lf-line h2 {
+  font-size: 24px;
+}
+@media (max-width: 1050px) {
+  .tool-home {
+    gap: 12px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .lf-app .tool-tile {
+    padding: 14px;
+  }
+  .lf-app .tool-tile footer button {
+    padding-inline: 4px;
+  }
+  .lf-app .tool-tile footer .primary {
+    padding-inline: 8px;
+  }
 }
 .desk-tools .lf-line h2 {
   margin: 0;
@@ -128,15 +239,6 @@
 }
 .clip-actions button:nth-last-child(2) {
   color: var(--accent-deep);
-}
-.desk-tools .toolbox {
-  padding: 0;
-}
-.desk-tools .toolbox-head {
-  display: none;
-}
-.desk-tools .toolbox-grid {
-  margin-top: 0;
 }
 .sticky-list {
   display: grid;

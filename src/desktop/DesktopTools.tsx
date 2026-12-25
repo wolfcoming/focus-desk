@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, message } from "../api";
 import { emptyDraft } from "../Todos";
 import { Dialog, Field, showToast } from "../widgets";
-import { ChoosePaper, StickyList } from "./Sticky";
+import { useCountdown } from "../countdown";
+import { allNotes, ChoosePaper, StickyList } from "./Sticky";
 
 type Clip = { id: string; time: number; pinned: boolean; text: string; image?: Blob };
 const maxBytes = 48 * 1024 * 1024;
@@ -249,8 +250,102 @@ function Shelf({ toTodo }: { toTodo: (text: string) => void }) {
     </>
   );
 }
-export function DesktopTools({ timer }: { timer: ReactNode }) {
-  const [tab, setTab] = useState(0);
+function ToolHome({ enter }: { enter: (page: "clips" | "notes") => void }) {
+  const count = useSyncExternalStore(subscribe, () => clips.length);
+  const [notes, setNotes] = useState(() => allNotes().length);
+  const { durationMinutes, adjustDuration, status, remainingSeconds, start, pause, resume, stop } =
+    useCountdown();
+  useEffect(() => {
+    const refresh = () => setNotes(allNotes().length);
+    window.addEventListener("storage", refresh);
+    window.addEventListener("sticky-changed", refresh);
+    return () => {
+      window.removeEventListener("storage", refresh);
+      window.removeEventListener("sticky-changed", refresh);
+    };
+  }, []);
+  const idle = status === "idle";
+  const clock = [Math.floor(remainingSeconds / 60), remainingSeconds % 60]
+    .map((v) => String(v).padStart(2, "0"))
+    .join(":");
+  return (
+    <>
+      <h1>工具集</h1>
+      <div className="tool-home">
+        <button className="tool-tile" onClick={() => enter("clips")}>
+          <svg className="tile-art" viewBox="0 0 64 64" aria-hidden>
+            <g transform="rotate(-8 32 32)">
+              <rect x="11" y="9" width="40" height="49" rx="7" fill="#7096ed" />
+              <rect x="16" y="14" width="30" height="38" rx="3" fill="#f6fbff" />
+              <rect x="22" y="6" width="18" height="11" rx="4" fill="#385fc3" />
+              <path d="M22 26h18M22 33h13M22 40h10" stroke="#97b5ed" strokeWidth="3" strokeLinecap="round" />
+            </g>
+            <circle cx="48" cy="45" r="11" fill="#416dde" />
+            <path d="M43 45l3 3 7-7" stroke="white" strokeWidth="2.5" fill="none" strokeLinecap="round" />
+          </svg>
+          <strong>临时剪贴板</strong>
+          <span>暂存文字、链接和截图</span>
+          <footer>
+            {count ? count + " 条暂存" : "暂存区为空"}
+            <i aria-hidden>→</i>
+          </footer>
+        </button>
+        <button className="tool-tile" onClick={() => enter("notes")}>
+          <span className="tile-art tile-paper" aria-hidden />
+          <strong>桌面便签</strong>
+          <span>把提醒贴在桌面上</span>
+          <footer>
+            {notes ? notes + " 张便签" : "还没有便签"}
+            <i aria-hidden>→</i>
+          </footer>
+        </button>
+        <section className="tool-tile">
+          <svg className="tile-art" viewBox="0 0 64 64" aria-hidden>
+            <path d="M26 6h12M32 6v9M48 19l5-5" stroke="#36877c" strokeWidth="5" strokeLinecap="round" />
+            <circle cx="32" cy="35" r="24" fill="#65b8a8" />
+            <circle cx="32" cy="35" r="19" fill="#f4fffa" />
+            <path d="M32 18a17 17 0 0 1 17 17H32Z" fill="#ace5ce" />
+            <path d="M32 23v12l8 5" stroke="#337f72" strokeWidth="3" fill="none" strokeLinecap="round" />
+          </svg>
+          <strong>倒计时</strong>
+          <span>{idle ? "开始后显示桌面悬浮窗" : status === "running" ? "计时中" : "已暂停"}</span>
+          <footer>
+            {idle ? (
+              <>
+                <button
+                  aria-label="减少一分钟"
+                  disabled={durationMinutes <= 1}
+                  onClick={() => adjustDuration(-1)}
+                >
+                  −
+                </button>
+                <b>{durationMinutes} 分钟</b>
+                <button
+                  aria-label="增加一分钟"
+                  disabled={durationMinutes >= 180}
+                  onClick={() => adjustDuration(1)}
+                >
+                  ＋
+                </button>
+              </>
+            ) : (
+              <>
+                <b role="timer">{clock}</b>
+                <button onClick={stop}>停止</button>
+              </>
+            )}
+            <button className="primary" onClick={idle ? start : status === "running" ? pause : resume}>
+              {idle ? "开始" : status === "running" ? "暂停" : "继续"}
+            </button>
+          </footer>
+        </section>
+      </div>
+    </>
+  );
+}
+
+export function DesktopTools() {
+  const [page, setPage] = useState<"home" | "clips" | "notes">("home");
   const [todo, setTodo] = useState<{ title: string; notes: string } | null>(null);
   const [busy, setBusy] = useState(false);
   function toTodo(text: string) {
@@ -259,19 +354,17 @@ export function DesktopTools({ timer }: { timer: ReactNode }) {
   }
   return (
     <section className="lf desk-tools">
-      <h1>工具集</h1>
-      <div className="lf-tabs" role="group" aria-label="工具">
-        {["临时剪贴板", "桌面便签", "倒计时"].map((s, i) => (
-          <button key={s} aria-pressed={i === tab} onClick={() => setTab(i)}>
-            {s}
-          </button>
-        ))}
-      </div>
-      <div hidden={tab !== 0}>
+      {page === "home" ? (
+        <ToolHome enter={setPage} />
+      ) : (
+        <button className="quiet tool-back" onClick={() => setPage("home")}>
+          ←　工具集
+        </button>
+      )}
+      <div hidden={page !== "clips"}>
         <Shelf toTodo={toTodo} />
       </div>
-      {tab === 1 && <StickyList toTodo={toTodo} />}
-      {tab === 2 && timer}
+      {page === "notes" && <StickyList toTodo={toTodo} />}
       {todo && (
         <Dialog title="转为待办" onClose={() => setTodo(null)}>
           <form

@@ -1,5 +1,6 @@
 import { TodoList, type TodoPlan, type Filter } from "./desktop/TodoList";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { discard } from "./desktop/recycle";
 import { isAndroid } from "./android/platform";
 import { api, message } from "./api";
 import type { Item, ItemDraft, Project, Subproject } from "./types";
@@ -541,7 +542,7 @@ export function Todos({
                   type="button"
                   className="quiet tree-delete"
                   onClick={() => void run(async () => {
-                    await api.dropItem(opened.id);
+                    await discard(opened);
                     window.dispatchEvent(new Event("desk-changed"));
                     closeTodo();
                   })}
@@ -799,7 +800,7 @@ export function Todos({
             type="button"
             className="todo-swipe-delete"
             onClick={() => void run(async () => {
-              await api.dropItem(item.id);
+              await discard(item);
               closeSwipe();
               window.dispatchEvent(new Event("desk-changed"));
             })}

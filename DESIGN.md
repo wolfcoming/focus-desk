@@ -1,5 +1,5 @@
 ---
-name: Little Fun
+name: 拾序
 description: Cool light table for today’s three illuminated focus plates—never a cream journal or metric dashboard.
 colors:
   ink: "#2A3640"
@@ -129,13 +129,13 @@ components:
     padding: "10px 12px"
 ---
 
-# Design System: Little Fun
+# Design System: 拾序
 
 ## Overview
 
 **Creative North Star: "The Cool Light Table"**
 
-Little Fun is a photographer’s light table for today’s work: a mist-blue shell holds place, a luminous cool field holds attention, and at most three frosted plates carry focus. Illumination marks what is in progress; empty plates read as unused slots on the glass, not empty cards on a dashboard. The denseness is soft frosted-plane material—translucent whites, cool recessed fills, thin metal-edge dividers—never cream paper, never metric tiles.
+拾序 is a photographer’s light table for today’s work: a mist-blue shell holds place, a luminous cool field holds attention, and at most three frosted plates carry focus. Illumination marks what is in progress; empty plates read as unused slots on the glass, not empty cards on a dashboard. The denseness is soft frosted-plane material—translucent whites, cool recessed fills, thin metal-edge dividers—never cream paper, never metric tiles.
 
 The UI type is a workhorse geometric stack (Avenir Next / Segoe UI) with CJK system fallbacks so Chinese product vocabulary stays crisp beside Latin UI chrome. Motion is brief and physical: plates settle into light, hover lifts two pixels, modals rise once. Scrollbars inherit the mist shell so chrome stays in-world.
 

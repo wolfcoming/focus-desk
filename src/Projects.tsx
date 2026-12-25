@@ -1,4 +1,5 @@
 ﻿import { type ReactNode, useLayoutEffect, useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { discard } from "./desktop/recycle";
 import { isAndroid } from "./android/platform";
 import { api, message } from "./api";
 import { ProjectBlocked } from "./ProjectBlocked";
@@ -339,8 +340,13 @@ export function Projects({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const desktop = !isAndroid();
+  const [folded, setFolded] = useState<Record<string,boolean>>(() => desktop ? JSON.parse(localStorage.getItem("lf.fold") || "{}") : {});
+  const [nextIds, setNextIds] = useState<Record<number,number>>(() => desktop ? JSON.parse(localStorage.getItem("lf.next") || "{}") : {});
+  const [initialModules, setInitialModules] = useState<SubprojectModuleId[]>([]);
+  const [dropTarget, setDropTarget] = useState<SubprojectModuleId | null>(null);
+  const [editProgress, setEditProgress] = useState(false);
   const listPosition = useRef(0);
-  const [tab, setTab] = useState<SubprojectModuleId | null>(null);
+  const addedModule = useRef<SubprojectModuleId | null>(null);
   const [createSub, setCreateSub] = useState(false);
   const [internalOpenSubId, setInternalOpenSubId] = useState<number | null>(null);
   const controlledSub = onRequestOpenSub != null;
@@ -510,6 +516,7 @@ export function Projects({
   function openCreate() {
     setSubForm(emptySubForm);
     setError("");
+    setInitialModules(["progress","key_progress","todos"]);
     setCreateSub(true);
   }
 
@@ -523,7 +530,8 @@ export function Projects({
   }
 
   function openSub(sub: Subproject) {
-    setTab(null);
+    addedModule.current = null;
+    setEditProgress(false);
     if (desktop) setTodoDoneOpen(false);
     setError("");
     if (!controlledTodo) {
@@ -816,6 +824,7 @@ export function Projects({
   function saveSubModules(sub: Subproject, next: SubprojectModuleId[]) {
     void run(async () => {
       await api.setSubprojectModules(sub.id, next);
+      if (desktop) addedModule.current = next.find(id => !subModules(sub).includes(id)) ?? null;
       setModulePickerOpen(false);
       setPreviewModuleId(null);
     });
@@ -1046,7 +1055,6 @@ export function Projects({
       closeModulePicker();
       return;
     }
-    setTab(moduleId);
     saveSubModules(sub, [...currentModules, moduleId]);
   }
 
@@ -1063,10 +1071,12 @@ export function Projects({
   const facts = !opened ? [] : !desktop ? subDetailFacts(opened)
     : opened.kind === "periodic" ? [repeatLabel(opened.repeatDays), opened.remindAt].filter(Boolean)
     : opened.dueAt ? ["截止 " + when(opened.dueAt)] : [];
-  const preferred = opened?.kind === "periodic" && openedModules.includes("daily_quota")
-    ? "daily_quota" : openedModules.includes("todos") ? "todos" : openedModules[0];
-  const activeTab = tab && openedModules.includes(tab) ? tab : preferred;
-  const tabs = [...openedModules].sort((a,b) => Number(b === preferred) - Number(a === preferred));
+  useLayoutEffect(() => {
+    const id = addedModule.current;
+    if (!id || !openedModules.includes(id)) return;
+    addedModule.current = null;
+    document.querySelector('.sub-detail [data-module="' + id + '"]')?.scrollIntoView({ block: "nearest" });
+  }, [openedModules]);
   const availableModules = opened
     ? SUB_MODULE_CATALOG.filter((item) => {
       const kind = opened.kind === "periodic" ? "periodic" : "regular";
@@ -1077,7 +1087,7 @@ export function Projects({
   const moduleChoices = SUB_MODULE_CATALOG.filter(m =>
     m.kinds.includes(opened?.kind === "periodic" ? "periodic" : "regular"));
   const preview = moduleChoices.find(m => m.id === previewModuleId)
-    ?? availableModules[0] ?? moduleChoices.find(m => m.id === activeTab) ?? moduleChoices[0];
+    ?? availableModules[0] ?? moduleChoices[0];
   const installed = openedModules.includes(preview.id);
 
   function moduleHideButton(moduleId: SubprojectModuleId) {
@@ -1111,9 +1121,19 @@ export function Projects({
   const regularMine = mine.filter((sub) => sub.kind !== "periodic");
   const doingCount = regularMine.filter((sub) => progressOf(sub) === "doing").length;
   const doneCount = regularMine.filter((sub) => progressOf(sub) === "done").length;
+  const nextFor = (id: number) => {
+    const pending = todos.filter(t => t.subprojectId === id && t.status !== "done");
+    return pending.find(t => t.id === nextIds[id]) ?? pending[0];
+  };
+  const historyFor = (id: number) => [
+    ...logs.filter(l => l.subprojectId === id).map(l => ({at:l.createdAt, text:l.body.trim() || logStamp(l)})),
+    ...todos.filter(t => t.subprojectId === id && t.status === "done" && t.completedAt)
+      .map(t => ({at:t.completedAt!, text:"完成 "+t.title})),
+  ].sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
   const openedLogs = opened
     ? logs.filter((log) => log.subprojectId === opened.id && log.kind === "work")
     : [];
+  const history = desktop && opened ? historyFor(opened.id) : openedLogs.map(l => ({at:l.createdAt,text:l.body.trim()||logStamp(l)}));
   const keyProgressLogs = opened
     ? logs.filter((log) => log.subprojectId === opened.id && log.kind !== "work")
     : [];
@@ -1139,6 +1159,8 @@ export function Projects({
       const periodic = sub.kind === "periodic";
       const state = periodic ? (sub.status === "paused" ? "paused" : "repeat")
         : progressOf(sub) === "doing" && sub.status === "paused" ? "paused" : progressOf(sub);
+      const recent = historyFor(sub.id)[0];
+      const next = state === "done" ? null : nextFor(sub.id);
       const count = pendingBySub.get(sub.id) ?? 0;
       const date = periodic ? repeatLabel(sub.repeatDays) : sub.dueAt ? when(sub.dueAt) : "";
       return (
@@ -1148,7 +1170,10 @@ export function Projects({
             openSub(sub);
           }}>
             <span className="lf-state" aria-hidden>{state === "done" ? "✓" : periodic ? "↻" : ""}</span>
-            <span className="lf-sub-name">{sub.name}</span>
+            <span className="lf-sub-name">{sub.name}
+              {recent && <small className="studio-preview">{recent.text}</small>}
+              {next && <small className="studio-preview studio-next">下一步　{next.title}</small>}
+            </span>
             {count > 0 && <small>{count} 待办</small>}
           </button>
           {canPin && index > 0 && <button className="quiet lf-pin" disabled={busy} onClick={() => pinSubTop(list, sub.id)}>置顶</button>}
@@ -1158,7 +1183,7 @@ export function Projects({
               const next = event.target.value;
               void run(() => periodic || next === "paused"
                 ? api.setSubprojectStatus(sub.id, next === "repeat" ? "active" : "paused", null)
-                : api.setSubprojectProgress(sub.id, next, next === "doing" ? sub.progressPercent : null, null));
+                : api.setSubprojectProgress(sub.id, next, next === "doing" ? sub.progressPercent : null, "状态更新为"+progressLabel[next]));
             }}>
             {periodic ? <option value="repeat">重复中</option> : <>
               <option value="not_started">未开始</option>
@@ -1298,7 +1323,7 @@ export function Projects({
                 </div>
               </div>
               <div className="actions">
-                <button type="button" className="quiet todo-link-btn" disabled={busy} onClick={() => void run(() => api.dropItem(item.id))}>丢掉</button>
+                <button type="button" className="quiet todo-link-btn" disabled={busy} onClick={() => void run(() => discard(item))}>丢掉</button>
               </div>
             </article>
           );
@@ -1375,7 +1400,7 @@ export function Projects({
                   className="quiet tree-delete"
                   disabled={busy}
                   onClick={() => void run(async () => {
-                    await api.dropItem(openedTodo.id);
+                    await discard(openedTodo);
                     closeTodoItem();
                   })}
                 >
@@ -1683,9 +1708,10 @@ export function Projects({
                 </span>
               </div>
               <div className="actions project-header-actions">
+                {desktop && (<button className="quiet" aria-label="管理模块" title="预览与管理模块" onClick={() => { setError(""); setModulePickerOpen(true); }}>＋ 模块</button>)}
                 {opened.kind !== "periodic" && (
                   <button type="button" className="quiet" onClick={() => setLogsOpen(true)}>
-                    工作记录{openedLogs.length > 0 ? ` · ${openedLogs.length}` : ""}
+                    工作记录{history.length > 0 ? ` · ${history.length}` : ""}
                   </button>
                 )}
                 {opened.status === "paused" && (
@@ -1697,7 +1723,7 @@ export function Projects({
                           await api.setSubprojectStatus(opened.id, "active", null);
                         } else {
                           const percent = opened.progressPercent;
-                          await api.setSubprojectProgress(opened.id, "doing", percent, null);
+                          await api.setSubprojectProgress(opened.id, "doing", percent, desktop ? "进度更新至 "+(percent??0)+"%" : null);
                           setProgressForm({
                             progress: "doing",
                             progressPercent: String(percent ?? 0),
@@ -1846,16 +1872,16 @@ export function Projects({
             <ErrorText text={error} />
           </header>
 
-          {desktop && (
-            <div className="lf-tabs" role="group" aria-label="子任务内容">
-              {tabs.map(id => (
-                <button key={id} aria-pressed={id === activeTab} onClick={() => { setTab(id); closeModulePicker(); }}>
-                  {SUB_MODULE_CATALOG.find(m => m.id === id)?.label}
-                  {id === "todos" && subTodos.some(t => t.status !== "done") && <small> {subTodos.filter(t => t.status !== "done").length}</small>}
-                </button>
-              ))}
-              <button className="lf-customize" aria-label="管理模块" title="预览与管理模块" onClick={() => { setError(""); setModulePickerOpen(true); }}>＋ 模块</button>
-            </div>
+          {desktop && opened.status !== "done" && subTodos.some(t=>t.status!=="done") && (
+            <label className="studio-step">下一步
+              <select aria-label="指定下一步" value={nextFor(opened.id)?.id} onChange={e=>{
+                const next={...nextIds,[opened.id]:Number(e.target.value)};
+                setNextIds(next);
+                localStorage.setItem("lf.next",JSON.stringify(next));
+              }}>
+                {subTodos.filter(t=>t.status!=="done").map(t=><option key={t.id} value={t.id}>{t.title}</option>)}
+              </select>
+            </label>
           )}
           {desktop && modulePickerOpen && (
             <Dialog title="管理模块" onClose={closeModulePicker}>
@@ -1890,15 +1916,68 @@ export function Projects({
               </div>
             </Dialog>
           )}
-          {openedModules.filter(id => !desktop || id === activeTab).map((moduleId) => {
+          {openedModules.map((moduleId) => {
+            const foldKey = opened.id + ":" + moduleId;
+            const collapsed = desktop && !!folded[foldKey];
+            const moduleProps = desktop ? {
+              "data-folded": collapsed,
+              "data-target": dropTarget === moduleId,
+            } : {};
+            function moveModule(dest?:SubprojectModuleId) {
+              if (!opened || !dest || dest===moduleId || busy) return;
+              const order=openedModules.filter(id=>id!==moduleId);
+              order.splice(openedModules.indexOf(dest),0,moduleId);
+              saveSubModules(opened,order);
+            }
+            function moduleAt(e:ReactPointerEvent<HTMLButtonElement>){
+              const el=document.elementFromPoint(e.clientX,e.clientY)?.closest<HTMLElement>("[data-module]");
+              return openedModules.find(id=>id===el?.dataset.module);
+            }
+            const handle = desktop && <>
+              <button type="button" className="quiet studio-grip" title="拖动排序，或按上下方向键移动"
+                aria-label={"移动"+SUB_MODULE_CATALOG.find(m=>m.id===moduleId)?.label}
+                onKeyDown={e=>{
+                  if(e.key!=="ArrowUp" && e.key!=="ArrowDown")return;
+                  e.preventDefault();
+                  moveModule(openedModules[openedModules.indexOf(moduleId)+(e.key==="ArrowUp"?-1:1)]);
+                }}
+                onPointerDown={e=>{
+                  if(e.button!==0)return;
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                }}
+                onPointerMove={e=>{
+                  if(!e.currentTarget.hasPointerCapture(e.pointerId))return;
+                  const main=e.currentTarget.closest("main");
+                  if(main && e.clientY>main.getBoundingClientRect().bottom-42)main.scrollTop+=16;
+                  if(main && e.clientY<main.getBoundingClientRect().top+42)main.scrollTop-=16;
+                  setDropTarget(moduleAt(e)??null);
+                }}
+                onLostPointerCapture={()=>setDropTarget(null)}
+                onPointerUp={e=>{
+                  if(e.currentTarget.hasPointerCapture(e.pointerId))moveModule(moduleAt(e));
+                  setDropTarget(null);
+                }}>⠿</button>
+              <button className="quiet studio-fold" type="button" aria-expanded={!collapsed}
+                aria-label={(collapsed?"展开":"折叠")+SUB_MODULE_CATALOG.find(m=>m.id===moduleId)?.label}
+                onClick={()=>{
+                  const next={...folded,[foldKey]:!collapsed};
+                  localStorage.setItem("lf.fold",JSON.stringify(next));
+                  setFolded(next);
+                }}>{collapsed?"›":"⌄"}</button>
+            </>;
             if (moduleId === "progress") {
               return (
-                <section className="project-section module-section" key={moduleId}>
+                <section className="project-section module-section" data-module={moduleId} key={moduleId} {...moduleProps}>
                   <div className="section-head">
+                    {handle}
                     <h2>进度</h2>
                     {moduleHideButton("progress")}
+                    {desktop && <button className="quiet section-edit" onClick={()=>setEditProgress(!editProgress)}>
+                      {editProgress?"收起编辑":progressLabel[progressOf(opened)]+(opened.progressPercent==null?"":" "+opened.progressPercent+"%")+"　修改"}
+                    </button>}
                   </div>
-                  <div className="stack detail-form progress-form">
+                  {desktop && !editProgress && <div className="studio-track"><div style={{width:(progressOf(opened)==="done"?100:opened.progressPercent??0)+"%"}}/></div>}
+                  <div className={"stack detail-form progress-form"+(desktop&&!editProgress?" studio-hidden":"")}>
                     <div className="progress-status">
                       <Field label="状态">
                         <select
@@ -1919,7 +1998,7 @@ export function Projects({
                               ? Math.max(0, Math.min(100, Number(nextPercent) || 0))
                               : null;
                             void run(async () => {
-                              await api.setSubprojectProgress(opened.id, progress, percent, null);
+                              await api.setSubprojectProgress(opened.id, progress, percent, desktop ? "状态更新为"+progressLabel[progress] : null);
                             });
                           }}
                         >
@@ -1936,7 +2015,7 @@ export function Projects({
                             const percent = Math.max(0, Math.min(100, value));
                             setProgressForm((prev) => ({ ...prev, progressPercent: String(percent) }));
                             void run(async () => {
-                              await api.setSubprojectProgress(opened.id, "doing", percent, null);
+                              await api.setSubprojectProgress(opened.id, "doing", percent, desktop ? "进度更新至 "+(percent??0)+"%" : null);
                             });
                           }}
                         />
@@ -1980,8 +2059,9 @@ export function Projects({
             }
             if (moduleId === "key_progress") {
               return (
-                <section className="project-section module-section" key={moduleId}>
+                <section className="project-section module-section" data-module={moduleId} key={moduleId} {...moduleProps}>
                   <div className="section-head">
+                    {handle}
                     <h2>关键进展</h2>
                     {moduleHideButton("key_progress")}
                     <div className="section-tools">
@@ -2072,8 +2152,9 @@ export function Projects({
             }
             if (moduleId === "ideas") {
               return (
-                <section className="project-section module-section" key={moduleId}>
+                <section className="project-section module-section" data-module={moduleId} key={moduleId} {...moduleProps}>
                   <div className="section-head">
+                    {handle}
                     <h2>灵感标签板</h2>
                     <span className="section-count">{ideaTags.length}</span>
                     {moduleHideButton("ideas")}
@@ -2195,10 +2276,11 @@ export function Projects({
             if (moduleId === "todos") {
               const openTodoCount = subTodos.filter((item) => item.status !== "done").length;
               return (
-                <section className="project-section module-section" key={moduleId}>
+                <section className="project-section module-section" data-module={moduleId} key={moduleId} {...moduleProps}>
                   <div className="section-head">
+                    {handle}
                     <h2>待办</h2>
-                    {!desktop && <span className="section-count">{openTodoCount}</span>}
+                    <span className="section-count">{openTodoCount}</span>
                     {moduleHideButton("todos")}
                   </div>
                   <form
@@ -2249,8 +2331,9 @@ export function Projects({
             if (moduleId === "notes") {
               const notesText = (opened.notes ?? "").trim();
               return (
-                <section className="project-section module-section" key={moduleId}>
+                <section className="project-section module-section" data-module={moduleId} key={moduleId} {...moduleProps}>
                   <div className="section-head">
+                    {handle}
                     <h2>备注</h2>
                     {moduleHideButton("notes")}
                     {!editingNotes && (
@@ -2316,8 +2399,9 @@ export function Projects({
             }
             if (moduleId === "attachments") {
               return (
-                <section className="project-section module-section" key={moduleId}>
+                <section className="project-section module-section" data-module={moduleId} key={moduleId} {...moduleProps}>
                   <div className="section-head">
+                    {handle}
                     <h2>附件</h2>
                     <span className="section-count">{attachments.length}</span>
                     {moduleHideButton("attachments")}
@@ -2434,8 +2518,9 @@ export function Projects({
               const recent = quota?.history ?? [];
               const todayKey = quota?.today ?? "";
               return (
-                <section className="project-section module-section" key={moduleId}>
+                <section className="project-section module-section" data-module={moduleId} key={moduleId} {...moduleProps}>
                   <div className="section-head">
+                    {handle}
                     <h2>今日份量</h2>
                     <span className="section-count">{count}/{target}</span>
                     <button
@@ -2570,8 +2655,9 @@ export function Projects({
             if (moduleId === "retrospect") {
               const retrospectText = (opened.retrospect ?? "").trim();
               return (
-                <section className="project-section module-section" key={moduleId}>
+                <section className="project-section module-section" data-module={moduleId} key={moduleId} {...moduleProps}>
                   <div className="section-head">
+                    {handle}
                     <h2>复盘</h2>
                     {moduleHideButton("retrospect")}
                     {!editingRetrospect && (
@@ -2703,14 +2789,14 @@ export function Projects({
 
           {logsOpen && opened.kind !== "periodic" && (
             <Dialog title="工作记录" onClose={() => setLogsOpen(false)}>
-              {openedLogs.length === 0 ? (
+              {history.length === 0 ? (
                 <Empty text="还没有工作日志。调整进度时可填写，之后会留在这里。" />
               ) : (
                 <ul className="log-history dialog-logs">
-                  {openedLogs.map((log) => (
-                    <li key={log.id}>
-                      <span>{logStamp(log)}</span>
-                      {log.body.trim() || "（无文字）"}
+                  {history.map((entry,index) => (
+                    <li key={index}>
+                      <span>{when(entry.at)}</span>
+                      {entry.text}
                     </li>
                   ))}
                 </ul>
@@ -2779,7 +2865,7 @@ export function Projects({
             event.preventDefault();
             void run(async () => {
               const quadrant = parseQuadrant(subForm.quadrant);
-              await api.createSubproject({
+              const created = await api.createSubproject({
                 projectId: current.id,
                 kind: subForm.kind,
                 name: subForm.name,
@@ -2795,6 +2881,11 @@ export function Projects({
               });
               setSubForm(emptySubForm);
               setCreateSub(false);
+              if (desktop) {
+                const order = initialModules.filter(id=>SUB_MODULE_CATALOG.some(m=>m.id===id && m.kinds.includes(created.kind==="periodic"?"periodic":"regular")));
+                try { await api.setSubprojectModules(created.id,order); }
+                catch (reason) { await load(); window.dispatchEvent(new Event("desk-changed")); throw reason; }
+              }
             });
           }}>
             <div className="choice" role="group" aria-label="子任务类型">
@@ -2844,6 +2935,10 @@ export function Projects({
                 )}
               </>
             )}
+            {desktop && <div className="studio-initial"><small>初始模块</small>
+              {SUB_MODULE_CATALOG.filter(m=>m.kinds.includes(subForm.kind==="periodic"?"periodic":"regular")).map(m=>
+                <label key={m.id}><input type="checkbox" checked={initialModules.includes(m.id)} onChange={e=>setInitialModules(e.target.checked?[...initialModules,m.id]:initialModules.filter(id=>id!==m.id))}/>{m.label}</label>)}
+            </div>}
             <ErrorText text={error} />
             <div className="actions">
               <button type="button" className="quiet" onClick={() => setCreateSub(false)}>取消</button>

@@ -1,9 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
-APP_NAME="Little Fun"
+APP_NAME="拾序"
 APP_PATH="/Applications/${APP_NAME}.app"
-DMG_NAME="Little Fun_0.1.0_x64.dmg"
+DMG_NAME="拾序_0.1.0_x64.dmg"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 dmg=""

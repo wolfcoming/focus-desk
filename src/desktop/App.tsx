@@ -13,7 +13,7 @@ import type { Project } from "../types";
 import { ThemeToggle } from "../ThemeToggle";
 import { ErrorText, showToast } from "../widgets";
 
-type Page = "today" | "todos" | "projects" | "notes" | "toolbox" | "settings";
+type Page = "inbox" | "report" | "today" | "todos" | "projects" | "notes" | "toolbox" | "settings";
 
 function SyncIcon() {
   return (
@@ -139,6 +139,8 @@ export function DesktopApp() {
   const [noteId, setNoteId] = useState<number | null>(null);
   const desk = useDesk(revision, projectRows, {
     today: () => setPage("today"),
+    report: () => setPage("report"),
+    inbox: () => setPage("inbox"),
     todo: (id) => {
       setWaitingId(null);
       setTodoId(id);
@@ -166,6 +168,8 @@ export function DesktopApp() {
     setPage(id);
   }
   const icons = {
+    inbox: "M2 13l4-9h12l4 9v7H2zM2 13h6l2 3h4l2-3h6",
+    report: "M5 2h14v20H5zM9 7h6M9 12h6M9 17h4",
     today:
       "M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0",
     todos: "M4 5h16v15H4zM8 12l3 3 6-7",
@@ -186,7 +190,7 @@ export function DesktopApp() {
           <path d={icons[id]} />
         </svg>
         {label}
-        {id === "todos" && <small>{desk.count}</small>}
+        {id === "inbox" && !!desk.inboxCount && <small>{desk.inboxCount}</small>}
       </button>
     );
   }
@@ -195,17 +199,37 @@ export function DesktopApp() {
     <div className={collapsed ? "app lf-app mini" : "app lf-app"}>
       <aside className="rail">
         <div className="lf-brand">
-          <b>✓</b>Little Fun
+          <b>✓</b>拾序
+          <button
+            className="quiet"
+            aria-label="收起侧栏"
+            onClick={() => {
+              localStorage.setItem("lf.mini", "1");
+              setCollapsed(true);
+            }}
+          >
+            <svg viewBox="0 0 24 24">
+              <path d="M3 4h18v16H3zM9 4v16" />
+            </svg>
+          </button>
         </div>
         <button className="lf-quick" onClick={() => desk.open("quick")}>
-          ＋　快速记录 <small>Ctrl K</small>
+          ＋　快速记录 <small>{navigator.platform.includes("Mac") ? "⌘" : "Ctrl"} K</small>
+        </button>
+        <button className="quiet lf-search" onClick={() => desk.open("search")}>
+          <svg viewBox="0 0 24 24">
+            <path d="M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0m-2 6 6 6" />
+          </svg>
+          搜索 <small>{navigator.platform.includes("Mac") ? "⌘" : "Ctrl"} P</small>
         </button>
         <nav className="nav">
           <div className="nav-group">
             {navButton("today", "今天")}
+            {navButton("inbox", "收集箱")}
             {navButton("todos", "待办")}
             {navButton("projects", "项目")}
             {navButton("notes", "笔记")}
+            {navButton("report", "工作总结")}
           </div>
 
           <div className="nav-divider" role="separator" aria-hidden />
@@ -282,7 +306,7 @@ export function DesktopApp() {
         </div>
       </aside>
       <div className="lf-body">
-        <div className="lf-bar">
+        {(collapsed || (page === "projects" && projectId !== null)) && <div className="lf-bar">
           <button
             className="quiet"
             aria-label="切换侧栏"
@@ -311,10 +335,14 @@ export function DesktopApp() {
           <button className="quiet" aria-label="快速记录" onClick={() => desk.open("quick")}>
             ＋
           </button>
-        </div>
-        <main key={page === "projects" ? "projects-" + projectId : page} className={page === "notes" ? "main main-notes" : "main"}>
+        </div>}
+        <main key={page === "projects" ? "projects-" + projectId : page}
+          className={page === "notes" ? "main main-notes" : "main"}
+        >
           <ErrorText text={error || desk.loadError} />
           {page === "today" && desk.today()}
+          {page === "inbox" && desk.inbox()}
+          {page === "report" && desk.report()}
           {page === "todos" && (
             <Todos
               revision={revision}
@@ -355,7 +383,12 @@ export function DesktopApp() {
           />
           {page === "notes" && <Notes key={noteId} initialId={noteId} />}
           {page === "toolbox" && <Toolbox />}
-          {page === "settings" && <Settings revision={revision} />}
+          {page === "settings" && (
+            <>
+              <Settings revision={revision} />
+              {desk.localSettings()}
+            </>
+          )}
         </main>
       </div>
       {desk.dialogs()}

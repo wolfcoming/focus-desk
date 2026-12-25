@@ -1,4 +1,4 @@
-# Little Fun Sync API
+# 拾序 Sync API
 
 Spring Boot 同步服务，默认端口 **8082**（8081 已被其他服务占用；可用 `SERVER_PORT` 环境变量覆盖）。
 

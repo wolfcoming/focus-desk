@@ -15,7 +15,7 @@
   <artifactId>focus-desk-sync</artifactId>
   <version>0.1.0</version>
   <name>focus-desk-sync</name>
-  <description>Little Fun cloud sync API</description>
+  <description>拾序 cloud sync API</description>
 
   <properties>
     <java.version>17</java.version>

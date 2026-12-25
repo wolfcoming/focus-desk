@@ -13,7 +13,7 @@ pub async fn open_sticky(app: tauri::AppHandle, id: String) -> Result<(), String
         }
         let url = WebviewUrl::App(format!("index.html?view=sticky&id={id}").into());
         WebviewWindowBuilder::new(&app, label, url)
-            .title("桌面便签 · Little Fun")
+            .title("桌面便签 · 拾序")
             .inner_size(108.0, 88.0)
             .min_inner_size(106.0, 82.0)
             .decorations(false)

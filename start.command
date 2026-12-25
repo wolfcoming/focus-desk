@@ -1,5 +1,5 @@
 #!/bin/zsh
-# 双击运行 Little Fun（开发模式）
+# 双击运行 拾序（开发模式）
 cd "$(dirname "$0")" || exit 1
 
 # 使用当前 Node 和 Rust 工具链

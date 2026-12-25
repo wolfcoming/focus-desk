@@ -12,7 +12,7 @@ Primary user is a solo knowledge worker managing their own projects and daily ob
 
 ## Product Purpose
 
-Little Fun is a personal project-management desktop app that helps someone keep a few important things moving without drowning in lists. Success means the user can see today’s focus, clear light todos, advance project subtasks, and handle blocked follow-ups with soft capacity reminders—not hard gates.
+拾序 is a personal project-management desktop app that helps someone keep a few important things moving without drowning in lists. Success means the user can see today’s focus, clear light todos, advance project subtasks, and handle blocked follow-ups with soft capacity reminders—not hard gates.
 
 ## Positioning
 
@@ -28,7 +28,7 @@ Confirmed surfaces: 待办, 大项目 / 子任务 (常规 / 周期性), 今日�
 
 ## Brand Commitments
 
-Product name: **Little Fun**. Desired first impression for redesign: like a clean desktop workbench—clear, calm, practical. No other locked visual brand assets or logo files are confirmed.
+Product name: **拾序**. Desired first impression for redesign: like a clean desktop workbench—clear, calm, practical. No other locked visual brand assets or logo files are confirmed.
 
 ## Evidence on Hand
 

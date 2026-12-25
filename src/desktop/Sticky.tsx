@@ -4,9 +4,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { message } from "../api";
 import { Dialog, showToast, when } from "../widgets";
 import "./tools.css";
+import { recycle } from "./recycle";
 
 const prefix = "little-fun.sticky.";
-const paper = ["麦芽黄", "鼠尾草", "雾蓝", "樱花粉"];
+export const paper = ["麦芽黄", "鼠尾草", "雾蓝", "樱花粉"];
 type Note = { id: string; body: string; color: number; updated: number };
 
 function getNote(id: string): Note | null {
@@ -19,7 +20,7 @@ function getNote(id: string): Note | null {
     return null;
   }
 }
-function allNotes() {
+export function allNotes() {
   return Object.keys(localStorage)
     .filter((k) => k.startsWith(prefix))
     .map((k) => getNote(k.slice(prefix.length)))
@@ -29,10 +30,10 @@ function allNotes() {
 function storeNote(note: Note) {
   localStorage.setItem(prefix + note.id, JSON.stringify(note));
 }
-async function open(id: string) {
+export async function open(id: string) {
   await invoke("open_sticky", { id });
 }
-async function newSticky(body: string, color: number) {
+export async function newSticky(body: string, color: number) {
   // WebKit may omit randomUUID on custom application origins.
   const id =
     crypto.randomUUID?.() ??
@@ -149,14 +150,15 @@ export function StickyList({ toTodo }: { toTodo: (text: string) => void }) {
             <button onClick={() => setRemove(null)}>取消</button>
             <button
               className="danger"
-              onClick={() => {
+              onClick={async () => {
                 const latest = getNote(remove.id);
                 if (latest && latest.updated !== remove.updated) {
                   setRemove(latest);
                   showToast("内容已更新，请重新确认");
                   return;
                 }
-                localStorage.removeItem(prefix + remove.id);
+                try { await recycle({kind:"sticky", item:remove},async()=>localStorage.removeItem(prefix + remove.id)); }
+                catch(e){showToast(message(e),"error");return;}
                 setNotes(allNotes());
                 setRemove(null);
               }}

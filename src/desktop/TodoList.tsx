@@ -1,3 +1,4 @@
+import { discard } from "./recycle";
 import { ProjectBlocked } from "../ProjectBlocked";
 import { useState } from "react";
 import { api, message } from "../api";
@@ -11,6 +12,9 @@ export type TodoPlan = {
   revision: number;
   waiting: Item[];
   selected?: number;
+  starred: number[];
+  start: (item:Item)=>void;
+  deferred: (item:Item)=>boolean;
   dayFor: (item: Item) => string;
   schedule: (item: Item, day: string) => void;
 };
@@ -29,6 +33,7 @@ function earliest(item: Item) {
     .sort((a, b) => Date.parse(a) - Date.parse(b))[0];
 }
 function scheduleLabel(item: Item, today: string, tomorrow: string, plan: TodoPlan) {
+  if(plan.deferred(item)) return plan.dayFor(item)===tomorrow?"明天":"稍后";
   const dates = [
     plan.dayFor(item),
     item.dueAt && localDay(new Date(item.dueAt)),
@@ -114,7 +119,7 @@ export function TodoList({
   function renderRow(item: Item) {
     const done = item.status === "done",
       waiting = item.kind === "waiting",
-      selected = plan.selected === item.id;
+      selected = plan.starred.includes(item.id);
     const name = [item.projectName, item.subprojectName].filter(Boolean).join(" · ") || "个人";
     const date = earliest(item);
     const time = date ? new Date(date) : null;
@@ -172,6 +177,7 @@ export function TodoList({
           </div>
         </div>
         <div className="lf-task-extra">
+          {!done && !waiting && <button title="现在处理" aria-label={"开始处理 "+item.title} onClick={()=>plan.start(item)}>▷</button>}
           {!done && !waiting && item.projectId == null && <button onClick={() => link(item)}>关联</button>}
           {!waiting && (
             <button
@@ -180,7 +186,7 @@ export function TodoList({
               disabled={busy}
               onClick={() =>
                 void run(async () => {
-                  await api.dropItem(item.id);
+                  await discard(item);
                 })
               }
             >

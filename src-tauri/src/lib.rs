@@ -166,7 +166,7 @@ pub fn run() {
             countdown::countdown_hide_window
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Little Fun");
+        .expect("error while running 拾序");
 }
 
 #[cfg(desktop)]
@@ -246,7 +246,7 @@ fn setup_desktop(
         });
     }
 
-    let show = MenuItem::with_id(app, "show", "打开 Little Fun", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", "打开 拾序", true, None::<&str>)?;
     let check = MenuItem::with_id(app, "check", "立即检查提醒", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &check, &quit])?;
@@ -255,7 +255,7 @@ fn setup_desktop(
     TrayIconBuilder::new()
         .icon(icon)
         .menu(&menu)
-        .tooltip("Little Fun")
+        .tooltip("拾序")
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "show" => show_main(app),
             "quit" => {

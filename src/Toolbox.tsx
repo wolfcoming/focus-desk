@@ -131,5 +131,5 @@ export function Toolbox() {
       </div>
     </section>
   );
-  return isAndroid() ? timer : <DesktopTools timer={timer} />;
+  return isAndroid() ? timer : <DesktopTools />;
 }

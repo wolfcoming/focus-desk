@@ -1,3 +1,5 @@
+import { recycle } from "./desktop/recycle";
+import { isAndroid } from "./android/platform";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { api, message } from "./api";
 import type { NoteNode } from "./types";
@@ -538,6 +540,8 @@ export function Notes({initialId}: {initialId?:number|null} = {}) {
   }
 
   async function deleteNode(id: number) {
+    const original = nodesRef.current.find(n=>n.id===id);
+    const latest = draftRef.current?.id===id ? draftRef.current : null;
     const doomed = new Set([id, ...descendantIds(nodesRef.current, id)]);
     for (const doomedId of doomed) deletedRef.current.add(doomedId);
     if (draftRef.current && doomed.has(draftRef.current.id)) {
@@ -547,7 +551,10 @@ export function Notes({initialId}: {initialId?:number|null} = {}) {
     }
     setHighlightId((current) => (current != null && doomed.has(current) ? null : current));
     try {
-      await api.deleteNote(id);
+      if(original?.kind==="note" && !isAndroid()){
+        const item = latest ? {...original,title:latest.title,body:sanitize(latest.body)} : original;
+        await recycle({kind:"note",item},()=>api.deleteNote(id));
+      } else await api.deleteNote(id);
       nodesRef.current = nodesRef.current.filter((node) => !doomed.has(node.id));
       setNodes(nodesRef.current);
       if (focusFolderId != null && doomed.has(focusFolderId)) {
@@ -556,6 +563,8 @@ export function Notes({initialId}: {initialId?:number|null} = {}) {
       }
       setDialog(null);
     } catch (err) {
+      for(const doomedId of doomed) deletedRef.current.delete(doomedId);
+      if(latest){draftRef.current=latest;setDraft(latest);setSelectedId(latest.id)}
       showToast(message(err), "error");
     }
   }
@@ -1038,7 +1047,7 @@ function DeleteDialog({
           {node.kind === "folder"
             ? extraNotes ? `文件夹和里面的 ${extraNotes} 篇笔记会一起删除。` : "这个文件夹会被删除。"
             : "这篇笔记会被删除。"}
-          删除后无法恢复。
+          {node.kind==="note" && !isAndroid() ? "可在本机设置的回收站恢复内容。" : "删除后无法恢复。"}
         </p>
         <div className="actions">
           <button type="button" onClick={onClose}>取消</button>
